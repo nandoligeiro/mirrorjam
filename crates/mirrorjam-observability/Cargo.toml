@@ -1,0 +1,14 @@
+[package]
+name = "mirrorjam-observability"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+axum = { version = "=0.8.4", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
+mirrorjam-engine = { path = "../mirrorjam-engine" }
+
+[lints]
+workspace = true

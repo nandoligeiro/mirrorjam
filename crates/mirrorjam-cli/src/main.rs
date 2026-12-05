@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::Read;
 use std::process::ExitCode;
 
-const HELP: &str = "MirrorJam (experimental)\nUsage: mirrorjam [help|version|validate <file>]\nLocal experimental run: mirrorjam run --config FILE --experimental-local --max-records N";
+const HELP: &str = "MirrorJam (experimental)\nUsage: mirrorjam [help|version|validate <file>]\nLocal experimental run: mirrorjam run --config FILE --experimental-local --max-records N [--management-port PORT]";
 
 fn load(path: &OsString) -> Result<ValidatedConfig, String> {
     let Ok(file) = File::open(path) else {
@@ -58,7 +58,27 @@ fn execute(args: &[OsString]) -> (ExitCode, String) {
                 .to_str()
                 .and_then(|value| value.parse::<u32>().ok())
                 .ok_or_else(|| "Invalid record limit.".to_owned())
-                .and_then(|count| load(path).and_then(|config| runtime::run(&config, count)));
+                .and_then(|count| load(path).and_then(|config| runtime::run(&config, count, None)));
+            match result {
+                Ok(()) => (ExitCode::SUCCESS, "Requested records committed.".into()),
+                Err(error) => (ExitCode::from(2), error),
+            }
+        }
+        [command, flag, path, local, limit, count, management, port]
+            if command == "run"
+                && flag == "--config"
+                && local == "--experimental-local"
+                && limit == "--max-records"
+                && management == "--management-port" =>
+        {
+            let result = count
+                .to_str()
+                .and_then(|value| value.parse::<u32>().ok())
+                .zip(port.to_str().and_then(|value| value.parse::<u16>().ok()))
+                .ok_or_else(|| "Invalid record limit or management port.".to_owned())
+                .and_then(|(count, port)| {
+                    load(path).and_then(|config| runtime::run(&config, count, Some(port)))
+                });
             match result {
                 Ok(()) => (ExitCode::SUCCESS, "Requested records committed.".into()),
                 Err(error) => (ExitCode::from(2), error),

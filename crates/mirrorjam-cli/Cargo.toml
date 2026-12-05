@@ -14,6 +14,7 @@ mirrorjam-core = { path = "../mirrorjam-core" }
 mirrorjam-config = { path = "../mirrorjam-config" }
 mirrorjam-engine = { path = "../mirrorjam-engine" }
 mirrorjam-kafka = { path = "../mirrorjam-kafka" }
+mirrorjam-observability = { path = "../mirrorjam-observability" }
 
 [lints]
 workspace = true
