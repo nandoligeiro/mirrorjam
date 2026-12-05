@@ -1,0 +1,36 @@
+name: Increment CI
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  quality:
+    name: Increment quality gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate repository baseline
+        shell: bash
+        run: bash scripts/check-increment.sh
+      - name: Rust quality gates when workspace exists
+        shell: bash
+        run: |
+          if [[ ! -f Cargo.toml ]]; then
+            echo "Documentation-only stage: Rust workspace not yet present."
+            exit 0
+          fi
+          test -f rust-toolchain.toml
+          test -f Cargo.lock
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
