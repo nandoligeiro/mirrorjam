@@ -44,6 +44,11 @@ jobs:
           done
       - name: Smoke test
         run: cargo run --locked
+      - name: Broker diagnostics on failure
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --tail=200
       - name: Cleanup
         if: always()
         run: docker compose down -v
