@@ -1,0 +1,41 @@
+name: Helm and Kind smoke
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify runner tooling
+        run: |
+          helm version
+          kind version
+          kubectl version --client
+      - name: Build local image
+        run: docker build -t mirrorjam:smoke .
+      - name: Create disposable single-node cluster
+        run: |
+          kind create cluster --name mirrorjam-smoke --wait 120s
+          kind load docker-image mirrorjam:smoke --name mirrorjam-smoke
+      - name: Lint, install, replicate, verify and uninstall
+        run: bash scripts/kind-smoke.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl --context kind-mirrorjam-smoke get pods,jobs -o wide || true
+          kubectl --context kind-mirrorjam-smoke logs source --tail=100 || true
+          kubectl --context kind-mirrorjam-smoke logs target --tail=100 || true
+          kubectl --context kind-mirrorjam-smoke logs job/replicate-1-mirrorjam || true
+          kubectl --context kind-mirrorjam-smoke logs job/replicate-2-mirrorjam || true
+      - name: Cleanup
+        if: always()
+        run: kind delete cluster --name mirrorjam-smoke
