@@ -49,7 +49,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let untrusted: FutureProducer = config(&wrong_ca, &password).create()?;
     assert!(!send(&untrusted).await, "untrusted CA was accepted");
     drop(untrusted);
-    assert!(send(&p).await, "positive control after negative tests failed");
+    assert!(
+        send(&p).await,
+        "positive control after negative tests failed"
+    );
 
     let c: StreamConsumer = config(&ca, &password)
         .set("group.id", "security-verifier")
