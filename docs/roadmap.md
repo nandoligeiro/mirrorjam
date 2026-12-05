@@ -13,3 +13,7 @@ All increments require specify → plan → tasks → implement → verify and h
 | 7 | GA candidate | Upgrade/rollback, external pilots, product/security gates |
 
 P1: regex allowlist, OAuth, quotas, authenticated pause, explicit error policies, opt-in DLQ. P2: offset translation, failover checkpoints, selected metadata, optional operator/UI and advanced topology after evidence.
+
+## Kafka-first evolution decision
+
+Finish the Kafka walking skeleton and hardening before multi-broker implementation. IBM MQ and RabbitMQ are priority future sources, with other brokers assessed individually. See [multi-broker vision](architecture/multi-broker-vision.md). Distribution of the experimental Kafka artifact does not imply production readiness.
