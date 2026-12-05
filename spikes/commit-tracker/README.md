@@ -1,0 +1,8 @@
+# Commit tracker experiment — FR-05 / FR-06
+Hypothesis: a bounded per-partition delivered-sequence tracker can derive monotonic safe offset candidates without assuming numeric contiguity. This is an isolated standard-library-only Rust spike, not the production core or broker commit implementation. Rust 1.85.1 is a provisional edition-2024 baseline for this experiment, not the product's final toolchain.
+
+Admit each consumed record in partition order before dispatch; do not skip an unadmitted record when capacity is reached. Invoke acknowledge only after a successful destination delivery report. Candidate offset is the last acknowledged prefix offset plus one. Revoke invalidates local state; assign requires a newer epoch. A caller must serialize real commits, fence already-issued broker requests, retry failures and distinguish durable broker checkpoints from candidates. The model alone cannot prove those properties or prevent old producer deliveries. One tracker per flow/topic/partition/assignment; record-count bound only, not a byte/native memory bound.
+
+Run `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` in this directory. CI evidence pending. Tests model gaps, out-of-order ack, stale epoch, capacity, invalid input and crash/replay; no Kafka/network tests yet. Replay simulation does not demonstrate real crash recovery. Unknown or already-retired acknowledgements fail closed in this prototype.
+
+References: https://doc.rust-lang.org/edition-guide/rust-2024/ and https://kafka.apache.org/39/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html (next-offset semantics). Assess go/no-go remains open.
