@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 mirrorjam-core = { path = "../mirrorjam-core" }
+mirrorjam-config = { path = "../mirrorjam-config" }
 
 [lints]
 workspace = true
