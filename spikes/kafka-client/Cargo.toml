@@ -1,0 +1,9 @@
+[package]
+name = "kafka-client-spike"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rdkafka = { version = "=0.38.0", features = ["cmake-build", "ssl"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
