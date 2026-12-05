@@ -9,5 +9,6 @@ Separate observability crate; observe engine Step/EngineError at runtime boundar
 ## Tasks
 - [x] Implement telemetry and management adapter.
 - [x] Integrate CLI runtime, test metric semantics and HTTP.
-- [ ] Generate actual lockfile and normalize formatting through draft CI.
-- [ ] Remove temporary diagnostics, verify all gates and obtain maintainer review.
+- [x] Generate actual lockfile and normalize formatting through draft CI (run 47563989226).
+- [x] Remove temporary diagnostics.
+- [ ] Verify all gates and obtain maintainer review.
