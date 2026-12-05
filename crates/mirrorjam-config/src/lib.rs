@@ -93,7 +93,58 @@ enum OffsetReset {
 
 pub struct ValidatedConfig(Document);
 
+/// Restricted projection for the disposable local runtime.
+pub struct LocalFlow<'a> {
+    pub source_brokers: String,
+    pub target_brokers: String,
+    pub source_topic: &'a str,
+    pub target_topic: &'a str,
+    pub consumer_group: &'a str,
+    pub earliest: bool,
+}
+
+fn local_plaintext(cluster: &Cluster) -> bool {
+    matches!(cluster.security, Security::Plaintext)
+        && cluster.bootstrap_servers.iter().all(|address| {
+            address
+                .rsplit_once(':')
+                .is_some_and(|(host, _)| host == "127.0.0.1")
+        })
+}
+
 impl ValidatedConfig {
+    pub fn experimental_local_flow(&self) -> Result<LocalFlow<'_>, &'static str> {
+        let [flow] = self.0.flows.as_slice() else {
+            return Err("Experimental runtime requires exactly one flow.");
+        };
+        if self.0.clusters.len() != 2 {
+            return Err("Experimental runtime requires exactly two clusters.");
+        }
+        let source = self
+            .0
+            .clusters
+            .iter()
+            .find(|cluster| cluster.name == flow.source.cluster)
+            .ok_or("Missing source cluster.")?;
+        let target = self
+            .0
+            .clusters
+            .iter()
+            .find(|cluster| cluster.name == flow.target.cluster)
+            .ok_or("Missing target cluster.")?;
+        if !local_plaintext(source) || !local_plaintext(target) {
+            return Err("Experimental runtime requires plaintext IPv4 loopback brokers.");
+        }
+        Ok(LocalFlow {
+            source_brokers: source.bootstrap_servers.join(","),
+            target_brokers: target.bootstrap_servers.join(","),
+            source_topic: &flow.source.topic,
+            target_topic: &flow.target.topic,
+            consumer_group: &flow.consumer_group,
+            earliest: matches!(flow.offset_reset, OffsetReset::Earliest),
+        })
+    }
+
     pub fn cluster_count(&self) -> usize {
         self.0.clusters.len()
     }
