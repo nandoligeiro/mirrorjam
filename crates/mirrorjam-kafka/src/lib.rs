@@ -2,9 +2,7 @@
 //! Not safe for competing instances of the same source group.
 
 use mirrorjam_core::{Partition, RecordOffset};
-use mirrorjam_engine::{
-    CheckpointStore, Header, PortError, Record, RecordSink, RecordSource,
-};
+use mirrorjam_engine::{CheckpointStore, Header, PortError, Record, RecordSink, RecordSource};
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer};
 use rdkafka::message::{Header as KafkaHeader, Headers, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
@@ -158,11 +156,7 @@ impl RecordSink for KafkaSink {
             outgoing = outgoing.timestamp(timestamp);
         }
         self.runtime
-            .block_on(async {
-                self.producer
-                    .send(outgoing, Duration::from_secs(5))
-                    .await
-            })
+            .block_on(self.producer.send(outgoing, Duration::from_secs(5)))
             .map_err(|_| PortError::Ambiguous)?;
         Ok(())
     }
