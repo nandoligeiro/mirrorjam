@@ -8,7 +8,7 @@ Reuse rdkafka 0.38.0 and native TLS build features from the assessment. Use Base
 
 ## Tasks / verify
 - [x] Add adapter crate and dependency wiring.
-- [ ] Generate and commit actual Cargo.lock in CI; remove temporary diagnostic.
+- [x] Generate and commit actual Cargo.lock in CI; remove temporary diagnostic (run 47557597343).
 - [ ] Add and verify two-broker integration through engine (before enabling run command).
 - [ ] Verify fmt, clippy, locked tests and regression workflows.
 - [ ] Maintainer review and merge.
