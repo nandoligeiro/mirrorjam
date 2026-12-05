@@ -1,0 +1,37 @@
+image:
+  repository: mirrorjam
+  tag: smoke
+  pullPolicy: Never
+mode: validate
+experimentalLocal:
+  acknowledgeHostNetwork: false
+  maxRecords: 1
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+activeDeadlineSeconds: 180
+config: |
+  apiVersion: mirrorjam.io/v1alpha1
+  clusters:
+    - name: source
+      bootstrapServers: ["127.0.0.1:19092"]
+      security:
+        protocol: plaintext
+    - name: target
+      bootstrapServers: ["127.0.0.1:29092"]
+      security:
+        protocol: plaintext
+  flows:
+    - name: local
+      source:
+        cluster: source
+        topic: mirrorjam.cli.input
+      target:
+        cluster: target
+        topic: mirrorjam.cli.output
+      consumerGroup: mirrorjam-cli-local
+      offsetReset: earliest
