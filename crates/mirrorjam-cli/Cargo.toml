@@ -1,0 +1,16 @@
+[package]
+name = "mirrorjam-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "mirrorjam"
+path = "src/main.rs"
+
+[dependencies]
+mirrorjam-core = { path = "../mirrorjam-core" }
+
+[lints]
+workspace = true
