@@ -7,5 +7,5 @@ Serde derive and yaml_serde 0.10.7 (YAML Organization maintained fork, declared 
 - [x] Config crate and example.
 - [x] Semantic validation and negative tests.
 - [x] CLI validate with bounded reading.
-- [ ] Generate actual lockfile from Cargo and commit; remove temporary lockfile diagnostic.
+- [x] Generate actual lockfile from Cargo and commit; remove temporary lockfile diagnostic (Increment CI run 47554934186).
 - [ ] Confirm all locked quality gates and regressions; review and merge.
