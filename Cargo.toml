@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/mirrorjam-core", "crates/mirrorjam-cli"]
+members = ["crates/mirrorjam-core", "crates/mirrorjam-cli", "crates/mirrorjam-config"]
 exclude = ["spikes/commit-tracker", "spikes/kafka-client"]
 resolver = "3"
 

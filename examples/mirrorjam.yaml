@@ -1,0 +1,23 @@
+apiVersion: mirrorjam.io/v1alpha1
+clusters:
+  - name: source
+    bootstrapServers: ["source-kafka:9092"]
+    security:
+      protocol: plaintext
+  - name: target
+    bootstrapServers: ["target-kafka:9093"]
+    security:
+      protocol: sasl-scram-sha256
+      caFile: /etc/mirrorjam/ca.pem
+      usernameEnv: TARGET_KAFKA_USERNAME
+      passwordEnv: TARGET_KAFKA_PASSWORD
+flows:
+  - name: orders
+    source:
+      cluster: source
+      topic: orders
+    target:
+      cluster: target
+      topic: orders-replica
+    consumerGroup: mirrorjam-orders
+    offsetReset: earliest
