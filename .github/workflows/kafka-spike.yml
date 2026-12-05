@@ -1,0 +1,49 @@
+name: Kafka client spike
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  kafka-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: spikes/kafka-client
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libssl-dev
+      - name: Resolve experimental dependencies
+        run: cargo generate-lockfile
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo build --locked
+      - name: Start independent local brokers
+        run: docker compose up -d
+      - name: Provision synthetic topics
+        shell: bash
+        run: |
+          set -euo pipefail
+          for service in source target; do
+            port=19092
+            topic=spike.input
+            if [[ "$service" == target ]]; then
+              port=29092
+              topic=spike.output
+            fi
+            # Host client uses advertised localhost ports; CLI runs via host network.
+            timeout 120 bash -c 'until docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:"$1" --list; do sleep 2; done' _ "$port"
+            docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server "localhost:$port" --create --if-not-exists --topic "$topic" --partitions 1 --replication-factor 1
+          done
+      - name: Smoke test
+        run: cargo run --locked
+      - name: Cleanup
+        if: always()
+        run: docker compose down -v
