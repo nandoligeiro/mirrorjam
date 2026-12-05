@@ -8,3 +8,8 @@
 - Bound native and application buffers; maintain poll/heartbeats under backpressure. Keep flows isolated. Never log secrets or payloads.
 - Use specify → plan → tasks → implement → verify; small PRs, acceptance criteria, deterministic tests and ADRs. Require fmt, clippy -D warnings and tests once workspace exists.
 - No cloud certification, performance or production readiness claims without evidence. One cloud-neutral multiarch image and separate Helm chart; release publication requires maintainer approval.
+
+## Pre-PR verification
+
+- Before opening a ready-for-review PR, run `cargo fmt --all`, then `bash scripts/preflight.sh` with the pinned toolchain and native dependencies installed. Commit all formatting and the Cargo-generated lockfile; never fabricate dependency checksums.
+- If local tooling is unavailable, use a draft PR for remote verification, explicitly record the limitation, and only mark ready after all required checks pass. Do not ask maintainers to repeatedly triage expected failures. Never weaken locked builds or lint gates.
