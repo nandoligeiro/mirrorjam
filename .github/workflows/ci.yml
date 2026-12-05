@@ -24,18 +24,6 @@ jobs:
         run: bash scripts/check-increment.sh
       - name: Native build dependencies
         run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libssl-dev
-      - name: Temporary draft dependency and formatting diagnostics
-        if: github.event_name == 'pull_request' && github.head_ref == 'feat/observability-health'
-        shell: bash
-        run: |
-          cargo generate-lockfile
-          echo "::group::Generated Cargo.lock"
-          cat Cargo.lock
-          echo "::endgroup::"
-          git restore Cargo.lock
-          cargo fmt --all
-          git diff -- crates
-          git restore -- crates
       - name: Rust formatting
         run: cargo fmt --all -- --check
       - name: Rust dependency resolution (locked)
