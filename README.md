@@ -8,4 +8,21 @@ Early development: no production release, measured performance or certified clou
 
 Distribution targets: one multiarch OCI image, separate OCI Helm chart and standalone binaries. No artifacts published yet.
 
+## Experimental local container
+
+On a Linux development host, start the disposable brokers and build the image:
+
+```bash
+docker compose -f spikes/kafka-client/compose.yaml up -d
+docker build -t mirrorjam:smoke .
+bash scripts/oci-smoke.sh
+docker compose -f spikes/kafka-client/compose.yaml down -v
+```
+
+The smoke script requires fresh brokers/topics and exclusive ownership of the test group. It uses host networking only to reach the loopback test brokers. The image runs as UID/GID 10001 with read-only config. This finite experimental session is not a production deployment.
+
+## Product evolution
+
+Kafka-first: finish distribution and reliability hardening before extracting multi-broker contracts. See [multi-broker vision](docs/architecture/multi-broker-vision.md) for planned IBM MQ, RabbitMQ and other adapters.
+
 See [Ideation](docs/discovery/ideation.md), [Assessment](docs/discovery/assessment.md), [Roadmap](docs/roadmap.md), and [walking skeleton draft](specs/001-walking-skeleton/spec.md). Development follows specification-driven incremental PRs with human review.
