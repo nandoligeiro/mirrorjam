@@ -116,7 +116,9 @@ fn delivery_precedes_commit_and_offset_gaps_are_valid() {
     assert_eq!(checkpoints.positions, vec![4, 8]);
     assert_eq!(
         *events.borrow(),
-        vec!["read", "deliver", "ack", "commit", "read", "deliver", "ack", "commit", "read"]
+        vec![
+            "read", "deliver", "ack", "commit", "read", "deliver", "ack", "commit", "read"
+        ]
     );
 }
 
