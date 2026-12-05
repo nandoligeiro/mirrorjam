@@ -32,3 +32,7 @@ Explicit flow and partition mapping, target delivery ACK before source checkpoin
 
 ## Distribution
 One logical OCI image index for Linux amd64/arm64 and separate OCI Helm chart proposed at ghcr.io/nandoligeiro/mirrorjam and oci://ghcr.io/nandoligeiro/charts/mirrorjam. Local nonroot image and kind smoke first; no publication in the Walking Skeleton. External secret mounting and CA trust, no real credentials in examples. Build once, promote immutable digest; releases and public registry publication require explicit maintainer approval.
+
+## Evolution boundary
+
+The current engine remains Kafka-specific where offset and partition semantics require it. Future broker-neutral contracts will be extracted after concrete IBM MQ and RabbitMQ assessment. See [Kafka-first multi-broker vision](multi-broker-vision.md).
