@@ -1,5 +1,6 @@
 # Tasks — conditional on maintainer approval of architecture gate
-- [ ] Maintainer merges architecture decision gate; confirm main green.
+- [x] Maintainer merges architecture decision gate; confirm main green (PR #9).
+- [ ] Foundation slice: see [specify/plan/tasks/verify](foundation.md).
 - [ ] Pin toolchain, select compatible dependencies, create root workspace and commit actual generated Cargo.lock. Run fmt, clippy, tests with --locked where supported.
 - [ ] Evaluate maintained YAML parser and implement strict versioned config; validate unknown fields, flow topology and secret redaction.
 - [ ] Add CLI validate/doctor/run/version; explicit experimental status.
