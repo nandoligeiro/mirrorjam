@@ -1,19 +1,11 @@
 # MirrorJam
 
-Cloud-agnostic Kafka replication engine built in Rust.
+**Reliable Kafka replication, anywhere.**
 
-## Vision
+Cloud-neutral Kafka-to-Kafka replication engine built in Rust, designed for explicit delivery semantics, bounded resources, security and operational visibility.
 
-Reliable, scalable and observable replication between Kafka clusters, independent of cloud provider.
+Early development: no production release, measured performance or certified cloud support. Proposed MVP: unidirectional partition-preserving at-least-once replication with possible duplicates, source group checkpoints and no mandatory external database. Cross-cluster exactly-once and automatic application failover are non-goals.
 
-## Project status
+Distribution targets: one multiarch OCI image, separate OCI Helm chart and standalone binaries. No artifacts published yet.
 
-Early development. No production release or delivery guarantees are claimed yet.
-
-## Distribution goals
-
-A standalone binary, OCI container image and Helm chart for Kubernetes. These are planned, not currently available.
-
-## Engineering workflow
-
-Development proceeds through small, specification-driven pull requests with acceptance criteria, tests and architectural decision records. The approved Ideation/Assess PRD will be added when its original content is available.
+See [Ideation](docs/discovery/ideation.md), [Assessment](docs/discovery/assessment.md), [Roadmap](docs/roadmap.md), and [walking skeleton draft](specs/001-walking-skeleton/spec.md). Development follows specification-driven incremental PRs with human review.
