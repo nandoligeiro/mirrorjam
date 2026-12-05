@@ -29,10 +29,7 @@ fn partitions(list: &TopicPartitionList) -> BTreeSet<i32> {
         .collect()
 }
 
-async fn wait_for(
-    a: &StreamConsumer,
-    b: Option<&StreamConsumer>,
-) -> Result<(), Box<dyn Error>> {
+async fn wait_for(a: &StreamConsumer, b: Option<&StreamConsumer>) -> Result<(), Box<dyn Error>> {
     let deadline = Instant::now() + Duration::from_secs(90);
     let expected: BTreeSet<i32> = (0..4).collect();
     loop {
