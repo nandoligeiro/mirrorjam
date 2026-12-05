@@ -1,0 +1,20 @@
+apiVersion: mirrorjam.io/v1alpha1
+clusters:
+  - name: source
+    bootstrapServers: ["127.0.0.1:19092"]
+    security:
+      protocol: plaintext
+  - name: target
+    bootstrapServers: ["127.0.0.1:29092"]
+    security:
+      protocol: plaintext
+flows:
+  - name: local
+    source:
+      cluster: source
+      topic: mirrorjam.cli.input
+    target:
+      cluster: target
+      topic: mirrorjam.cli.output
+    consumerGroup: mirrorjam-cli-local
+    offsetReset: earliest
