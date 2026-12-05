@@ -28,12 +28,18 @@ fn rejects_wrong_version_and_missing_cluster() {
     let input = VALID.replace("v1alpha1", "v2");
     assert_eq!(parse(input.as_bytes()).err(), Some(ConfigError::Version));
     let input = VALID.replace("cluster: target", "cluster: missing");
-    assert_eq!(parse(input.as_bytes()).err(), Some(ConfigError::InvalidFlow));
+    assert_eq!(
+        parse(input.as_bytes()).err(),
+        Some(ConfigError::InvalidFlow)
+    );
 }
 
 #[test]
 fn rejects_duplicate_field_and_oversize_input() {
-    let input = VALID.replace("apiVersion:", "apiVersion: mirrorjam.io/v1alpha1\napiVersion:");
+    let input = VALID.replace(
+        "apiVersion:",
+        "apiVersion: mirrorjam.io/v1alpha1\napiVersion:",
+    );
     assert_eq!(parse(input.as_bytes()).err(), Some(ConfigError::Syntax));
     assert_eq!(
         parse(&vec![b' '; MAX_CONFIG_BYTES + 1]).err(),
