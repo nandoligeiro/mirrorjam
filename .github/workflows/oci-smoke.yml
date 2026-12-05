@@ -1,0 +1,48 @@
+name: OCI image smoke
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build native OCI image (local only)
+        run: docker build --platform linux/${{ matrix.arch }} -t mirrorjam:smoke .
+      - name: Verify architecture and nonroot user
+        run: |
+          test "$(docker image inspect --format '{{.Architecture}}' mirrorjam:smoke)" = "${{ matrix.arch }}"
+          test "$(docker image inspect --format '{{.Config.User}}' mirrorjam:smoke)" = "10001:10001"
+      - name: Execute CLI with restricted privileges
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges mirrorjam:smoke --version
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges -v "$PWD/examples/local-experimental.yaml:/config.yaml:ro" mirrorjam:smoke validate /config.yaml
+      - name: Start disposable brokers (amd64)
+        if: matrix.arch == 'amd64'
+        run: docker compose -f spikes/kafka-client/compose.yaml up -d
+      - name: Replicate using containerized CLI (amd64)
+        if: matrix.arch == 'amd64'
+        shell: bash
+        run: bash scripts/oci-smoke.sh
+      - name: Broker diagnostics
+        if: failure() && matrix.arch == 'amd64'
+        run: docker compose -f spikes/kafka-client/compose.yaml logs --tail=100
+      - name: Cleanup
+        if: always() && matrix.arch == 'amd64'
+        run: docker compose -f spikes/kafka-client/compose.yaml down -v
