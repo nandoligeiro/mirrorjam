@@ -1,0 +1,15 @@
+[package]
+name = "mirrorjam-kafka"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+mirrorjam-core = { path = "../mirrorjam-core" }
+mirrorjam-engine = { path = "../mirrorjam-engine" }
+rdkafka = { version = "=0.38.0", features = ["cmake-build", "ssl"] }
+tokio = { version = "1", features = ["rt", "time"] }
+
+[lints]
+workspace = true

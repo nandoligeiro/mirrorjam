@@ -4,6 +4,7 @@ members = [
     "crates/mirrorjam-cli",
     "crates/mirrorjam-config",
     "crates/mirrorjam-engine",
+    "crates/mirrorjam-kafka",
 ]
 exclude = ["spikes/commit-tracker", "spikes/kafka-client"]
 resolver = "3"
