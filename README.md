@@ -21,6 +21,10 @@ docker compose -f spikes/kafka-client/compose.yaml down -v
 
 The smoke script requires fresh brokers/topics and exclusive ownership of the test group. It uses host networking only to reach the loopback test brokers. The image runs as UID/GID 10001 with read-only config. This finite experimental session is not a production deployment.
 
+## Experimental Kubernetes package
+
+See [Helm chart](charts/mirrorjam/README.md) for offline validation and the isolated Kind replication experiment. No production deployment or registry publication is implied.
+
 ## Product evolution
 
 Kafka-first: finish distribution and reliability hardening before extracting multi-broker contracts. See [multi-broker vision](docs/architecture/multi-broker-vision.md) for planned IBM MQ, RabbitMQ and other adapters.

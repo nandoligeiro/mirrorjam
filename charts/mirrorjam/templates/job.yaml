@@ -1,0 +1,57 @@
+{{- if and (eq .Values.mode "replicate") (not .Values.experimentalLocal.acknowledgeHostNetwork) }}
+{{- fail "replicate requires explicit experimentalLocal.acknowledgeHostNetwork=true on an isolated disposable node" }}
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "mirrorjam.fullname" . }}
+  labels:
+    app.kubernetes.io/name: mirrorjam
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+spec:
+  backoffLimit: 0
+  completions: 1
+  parallelism: 1
+  activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mirrorjam
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- if eq .Values.mode "replicate" }}
+      hostNetwork: true
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mirrorjam
+          image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if eq .Values.mode "replicate" }}
+          args: ["run", "--config", "/config/mirrorjam.yaml", "--experimental-local", "--max-records", {{ .Values.experimentalLocal.maxRecords | toString | quote }}]
+          {{- else }}
+          args: ["validate", "/config/mirrorjam.yaml"]
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+{{ toYaml .Values.resources | indent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "mirrorjam.fullname" . }}
