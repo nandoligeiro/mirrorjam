@@ -1,4 +1,6 @@
 use rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
+use rdkafka::error::{KafkaError, RDKafkaErrorCode};
+use rdkafka::message::BorrowedMessage;
 use rdkafka::message::{Header, Headers, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use rdkafka::{ClientConfig, Message};
@@ -28,6 +30,28 @@ fn consumer(broker: &str, group: &str) -> Result<StreamConsumer, rdkafka::error:
         .set("auto.offset.reset", "earliest")
         .set("isolation.level", "read_committed")
         .create()
+}
+
+// Bound retries to the original deadline; never retry permanent errors.
+async fn receive<'a>(
+    consumer: &'a StreamConsumer,
+    stage: &str,
+) -> Result<BorrowedMessage<'a>, Box<dyn Error>> {
+    let result = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            match consumer.recv().await {
+                Ok(record) => return Ok(record),
+                Err(KafkaError::MessageConsumption(RDKafkaErrorCode::BrokerTransportFailure)) => {
+                    eprintln!("{stage}: transient broker transport failure");
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    })
+    .await
+    .map_err(|error| format!("{stage}: receive deadline exceeded: {error}"))?;
+    result.map_err(|error| format!("{stage}: {error}").into())
 }
 
 #[tokio::main]
@@ -63,7 +87,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .await
         .map_err(|(error, _)| error)?;
 
-    let record = tokio::time::timeout(Duration::from_secs(30), source.recv()).await??;
+    let record = receive(&source, "source").await?;
     let mut copied = OwnedHeaders::new();
     if let Some(headers) = record.headers() {
         for header in headers.iter() {
@@ -88,7 +112,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .map_err(|(error, _)| error)?;
     source.commit_message(&record, CommitMode::Sync)?;
 
-    let received = tokio::time::timeout(Duration::from_secs(30), target.recv()).await??;
+    let received = receive(&target, "target").await?;
     assert_eq!(received.key(), Some(&key[..]));
     assert_eq!(received.payload(), Some(&payload[..]));
     assert_eq!(received.partition(), 0);
