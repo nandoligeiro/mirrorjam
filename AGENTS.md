@@ -1,10 +1,10 @@
 # MirrorJam engineering guidelines
 
-- Treat the approved PRD and accepted specifications as the source of truth; do not invent requirements.
-- Keep the project cloud-agnostic; isolate provider-specific integrations.
-- Prefer idiomatic safe Rust, explicit errors, bounded resource usage and clear ownership.
-- Never log secrets or message payloads by default.
-- Document delivery guarantees, ordering, offset handling and failure modes before implementing replication.
-- Use small pull requests with acceptance criteria and tests. Record significant decisions as ADRs.
-- Once the Cargo workspace exists, require cargo fmt --all -- --check, cargo clippy --workspace --all-targets -- -D warnings, and cargo test --workspace.
-- Do not claim production readiness without integration, failure-recovery and performance evidence.
+- Follow maintainer PRD v0.2 and accepted specs/ADRs; proposed decisions are not accepted decisions. Do not bypass Assess go/no-go for broad implementation.
+- English code and documentation; no proprietary data, real credentials or organization-specific references.
+- Core independent of Kafka/Axum/cloud SDKs; pragmatic ports and adapters; safe idiomatic Rust, typed errors, bounded resources, structured cancellation. No unsafe or unjustified runtime unwrap/expect.
+- Disable auto commit/store. Only successful target delivery reports advance contiguous delivered-sequence progress; account for legitimate offset gaps. Serialize monotonic commits and fence stale assignments. Never silently reset expired offsets or discard records.
+- Preserve binary keys, payloads, ordered duplicate headers, tombstones and partition mapping. One in-flight per partition initially. At-least-once permits duplicates; no strict ordering claim across failures/rebalances.
+- Bound native and application buffers; maintain poll/heartbeats under backpressure. Keep flows isolated. Never log secrets or payloads.
+- Use specify → plan → tasks → implement → verify; small PRs, acceptance criteria, deterministic tests and ADRs. Require fmt, clippy -D warnings and tests once workspace exists.
+- No cloud certification, performance or production readiness claims without evidence. One cloud-neutral multiarch image and separate Helm chart; release publication requires maintainer approval.
