@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod budget;
+
 use std::collections::VecDeque;
 
 #[derive(Debug, PartialEq, Eq)]
