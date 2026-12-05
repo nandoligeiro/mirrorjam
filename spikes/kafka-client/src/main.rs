@@ -7,14 +7,15 @@ use rdkafka::{ClientConfig, Message};
 use std::error::Error;
 use std::time::Duration;
 
-const SOURCE: &str = "localhost:19092";
-const TARGET: &str = "localhost:29092";
+const SOURCE: &str = "127.0.0.1:19092";
+const TARGET: &str = "127.0.0.1:29092";
 const INPUT: &str = "spike.input";
 const OUTPUT: &str = "spike.output";
 
 fn producer(broker: &str) -> Result<FutureProducer, rdkafka::error::KafkaError> {
     ClientConfig::new()
         .set("bootstrap.servers", broker)
+        .set("broker.address.family", "v4")
         .set("acks", "all")
         .set("enable.idempotence", "true")
         .set("message.timeout.ms", "10000")
@@ -24,6 +25,7 @@ fn producer(broker: &str) -> Result<FutureProducer, rdkafka::error::KafkaError> 
 fn consumer(broker: &str, group: &str) -> Result<StreamConsumer, rdkafka::error::KafkaError> {
     ClientConfig::new()
         .set("bootstrap.servers", broker)
+        .set("broker.address.family", "v4")
         .set("group.id", group)
         .set("enable.auto.commit", "false")
         .set("enable.auto.offset.store", "false")
@@ -41,7 +43,9 @@ async fn receive<'a>(
         loop {
             match consumer.recv().await {
                 Ok(record) => return Ok(record),
-                Err(KafkaError::MessageConsumption(RDKafkaErrorCode::BrokerTransportFailure)) => {
+                Err(KafkaError::MessageConsumption(
+                    RDKafkaErrorCode::BrokerTransportFailure | RDKafkaErrorCode::AllBrokersDown,
+                )) => {
                     eprintln!("{stage}: transient broker transport failure");
                     tokio::time::sleep(Duration::from_millis(250)).await;
                 }
