@@ -12,6 +12,8 @@ path = "src/main.rs"
 [dependencies]
 mirrorjam-core = { path = "../mirrorjam-core" }
 mirrorjam-config = { path = "../mirrorjam-config" }
+mirrorjam-engine = { path = "../mirrorjam-engine" }
+mirrorjam-kafka = { path = "../mirrorjam-kafka" }
 
 [lints]
 workspace = true

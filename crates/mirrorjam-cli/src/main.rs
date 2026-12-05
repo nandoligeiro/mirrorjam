@@ -1,14 +1,16 @@
-use mirrorjam_config::{MAX_CONFIG_BYTES, parse};
+mod runtime;
+
+use mirrorjam_config::{MAX_CONFIG_BYTES, ValidatedConfig, parse};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Read;
 use std::process::ExitCode;
 
-const HELP: &str = "MirrorJam (experimental)\nUsage: mirrorjam [help|version|validate <file>]\nReplication commands are not implemented yet.";
+const HELP: &str = "MirrorJam (experimental)\nUsage: mirrorjam [help|version|validate <file>]\nLocal experimental run: mirrorjam run --config FILE --experimental-local --max-records N";
 
-fn validate(path: &OsString) -> (ExitCode, String) {
+fn load(path: &OsString) -> Result<ValidatedConfig, String> {
     let Ok(file) = File::open(path) else {
-        return (ExitCode::from(2), "Cannot open configuration file.".into());
+        return Err("Cannot open configuration file.".into());
     };
     let mut input = Vec::new();
     if file
@@ -16,9 +18,13 @@ fn validate(path: &OsString) -> (ExitCode, String) {
         .read_to_end(&mut input)
         .is_err()
     {
-        return (ExitCode::from(2), "Cannot read configuration file.".into());
+        return Err("Cannot read configuration file.".into());
     }
-    match parse(&input) {
+    parse(&input).map_err(|error| error.to_string())
+}
+
+fn validate(path: &OsString) -> (ExitCode, String) {
+    match load(path) {
         Ok(config) => (
             ExitCode::SUCCESS,
             format!(
@@ -27,7 +33,7 @@ fn validate(path: &OsString) -> (ExitCode, String) {
                 config.flow_count()
             ),
         ),
-        Err(error) => (ExitCode::from(2), error.to_string()),
+        Err(error) => (ExitCode::from(2), error),
     }
 }
 
@@ -42,6 +48,22 @@ fn execute(args: &[OsString]) -> (ExitCode, String) {
             format!("mirrorjam {} (experimental)", env!("CARGO_PKG_VERSION")),
         ),
         [arg, path] if arg == "validate" => validate(path),
+        [command, flag, path, local, limit, count]
+            if command == "run"
+                && flag == "--config"
+                && local == "--experimental-local"
+                && limit == "--max-records" =>
+        {
+            let result = count
+                .to_str()
+                .and_then(|value| value.parse::<u32>().ok())
+                .ok_or_else(|| "Invalid record limit.".to_owned())
+                .and_then(|count| load(path).and_then(|config| runtime::run(&config, count)));
+            match result {
+                Ok(()) => (ExitCode::SUCCESS, "Requested records committed.".into()),
+                Err(error) => (ExitCode::from(2), error),
+            }
+        }
         _ => (
             ExitCode::from(2),
             "Unsupported command or arguments. Use mirrorjam --help.".into(),

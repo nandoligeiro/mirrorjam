@@ -129,6 +129,8 @@ version = "0.1.0"
 dependencies = [
  "mirrorjam-config",
  "mirrorjam-core",
+ "mirrorjam-engine",
+ "mirrorjam-kafka",
 ]
 
 [[package]]
