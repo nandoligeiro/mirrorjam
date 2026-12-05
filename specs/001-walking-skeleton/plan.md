@@ -1,0 +1,4 @@
+# Plan — draft
+Validate stable pinned Rust toolchain, edition 2024/MSRV and compatible dependencies through spikes. Proposed workspace crates: core, engine, kafka, config, observability, management, cli; combine if boundaries do not justify overhead. Core has no Kafka/Axum/cloud SDK. Engine ports; Kafka adapter; CLI composition root. Tokio, rdkafka, Serde, clap, thiserror, tracing, Axum candidates, versions pending.
+Use synthetic data, two independent KRaft clusters, no real credentials. Disable auto commit/store. Acknowledge only successful target delivery; track delivered sequence, not numeric offset gaps. Bound queues/native buffers. Start with one in-flight record per partition. Never claim production correctness before increment 2.
+CI: fmt, clippy, tests, local OCI build/smoke, Helm lint/template/kind. No provider-specific image, mandatory CRD or public ingress. Assess native TLS libraries and multiarch runner availability.
