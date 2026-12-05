@@ -25,6 +25,10 @@ The smoke script requires fresh brokers/topics and exclusive ownership of the te
 
 See [Helm chart](charts/mirrorjam/README.md) for offline validation and the isolated Kind replication experiment. No production deployment or registry publication is implied.
 
+## Experimental verification
+
+See the [quickstart](docs/quickstart.md), [verification ledger](specs/001-walking-skeleton/verification.md) and [proposed production hardening assessment](docs/discovery/production-hardening.md). Walking Skeleton acceptance is conditional and does not certify production readiness. The CLI doctor command remains a documented gap.
+
 ## Product evolution
 
 Kafka-first: finish distribution and reliability hardening before extracting multi-broker contracts. See [multi-broker vision](docs/architecture/multi-broker-vision.md) for planned IBM MQ, RabbitMQ and other adapters.
