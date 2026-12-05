@@ -1,0 +1,12 @@
+[package]
+name = "mirrorjam-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+mirrorjam-core = { path = "../mirrorjam-core" }
+
+[lints]
+workspace = true
