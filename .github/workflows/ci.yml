@@ -22,16 +22,6 @@ jobs:
       - name: Validate repository baseline
         shell: bash
         run: bash scripts/check-increment.sh
-      - name: Temporary lockfile and formatting diagnostics (PR only)
-        if: github.event_name == 'pull_request' && github.head_ref == 'feat/strict-yaml-config'
-        shell: bash
-        run: |
-          cp Cargo.lock /tmp/mirrorjam-original.lock
-          cargo generate-lockfile
-          echo "::group::Generated Cargo.lock"
-          cat Cargo.lock
-          echo "::endgroup::"
-          mv /tmp/mirrorjam-original.lock Cargo.lock
       - name: Rust quality gates when workspace exists
         shell: bash
         run: |
