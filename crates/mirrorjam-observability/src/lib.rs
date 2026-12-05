@@ -86,13 +86,37 @@ impl Telemetry {
         let c = self.counters();
         let mut output = String::new();
         for (name, help, value) in [
-            ("records_consumed", "Records returned by the source port.", c.consumed),
-            ("records_replicated", "Confirmed target deliveries.", c.delivered),
-            ("records_checkpointed", "Confirmed source checkpoints.", c.committed),
+            (
+                "records_consumed",
+                "Records returned by the source port.",
+                c.consumed,
+            ),
+            (
+                "records_replicated",
+                "Confirmed target deliveries.",
+                c.delivered,
+            ),
+            (
+                "records_checkpointed",
+                "Confirmed source checkpoints.",
+                c.committed,
+            ),
             ("source_failures", "Source errors.", c.source_failures),
-            ("delivery_failures", "Unconfirmed target deliveries.", c.delivery_failures),
-            ("checkpoint_failures", "Unconfirmed source commits.", c.checkpoint_failures),
-            ("invariant_failures", "Rejected engine records.", c.invariant_failures),
+            (
+                "delivery_failures",
+                "Unconfirmed target deliveries.",
+                c.delivery_failures,
+            ),
+            (
+                "checkpoint_failures",
+                "Unconfirmed source commits.",
+                c.checkpoint_failures,
+            ),
+            (
+                "invariant_failures",
+                "Rejected engine records.",
+                c.invariant_failures,
+            ),
         ] {
             let _ = writeln!(
                 output,
@@ -120,9 +144,14 @@ async fn readiness(State(telemetry): State<Telemetry>) -> StatusCode {
     }
 }
 
-async fn metrics(State(telemetry): State<Telemetry>) -> ([(header::HeaderName, &'static str); 1], String) {
+async fn metrics(
+    State(telemetry): State<Telemetry>,
+) -> ([(header::HeaderName, &'static str); 1], String) {
     (
-        [(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
         telemetry.metrics(),
     )
 }
