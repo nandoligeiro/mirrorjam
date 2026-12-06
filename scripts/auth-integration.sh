@@ -5,13 +5,14 @@ work=$(mktemp -d)
 prefix=mirrorjam-auth-${GITHUB_RUN_ID:-$$}
 password=$(openssl rand -hex 24)
 wrong_password=$(openssl rand -hex 24)
+rotated_password=$(openssl rand -hex 24)
 storepass=$(openssl rand -hex 24)
 cleanup() {
   status=$?
   for name in source target; do
     if docker inspect "$prefix-$name" >/dev/null 2>&1; then
       if (( status != 0 )); then
-        docker logs --tail=80 "$prefix-$name" 2>&1 | sed -e "s/$password/[REDACTED]/g" -e "s/$wrong_password/[REDACTED]/g" -e "s/$storepass/[REDACTED]/g" >&2 || true
+        docker logs --tail=80 "$prefix-$name" 2>&1 | sed -e "s/$password/[REDACTED]/g" -e "s/$wrong_password/[REDACTED]/g" -e "s/$rotated_password/[REDACTED]/g" -e "s/$storepass/[REDACTED]/g" >&2 || true
       fi
       docker rm -f "$prefix-$name" >/dev/null 2>&1 || true
     fi
@@ -90,7 +91,7 @@ kafka() {
 kafka source topics --create --topic auth.input --partitions 1 --replication-factor 1
 kafka source acls --add --allow-principal User:CN=mirrorjam-client --operation Read --topic auth.input
 kafka source acls --add --allow-principal User:CN=mirrorjam-client --operation Read --group auth-replication- --resource-pattern-type prefixed
-for topic in auth.output.0 auth.output.1 auth.output.2 auth.denied; do
+for topic in auth.output.0 auth.output.1 auth.output.2 auth.output.rotation auth.denied; do
   kafka target topics --create --topic "$topic" --partitions 1 --replication-factor 1
 done
 for mechanism in SCRAM-SHA-256 SCRAM-SHA-512; do
@@ -117,7 +118,7 @@ export MIRRORJAM_AUTH_WRONG_PASSWORD="$wrong_password"
 unset MIRRORJAM_AUTH_UNSET_PASSWORD
 # Capture before displaying. Never print raw output containing a credential.
 result=0
-timeout 360 cargo test --locked -p mirrorjam-kafka --test auth_replication -- --ignored --nocapture >"$work/client.log" 2>&1 || result=$?
+timeout 360 cargo test --locked -p mirrorjam-kafka --test auth_replication -- --ignored --nocapture mixed_authentication_replication >"$work/client.log" 2>&1 || result=$?
 if grep -Fq -e "$password" -e "$wrong_password" -e "$storepass" "$work/client.log"; then
   echo "Credential canary found in client output" >&2
   exit 1
@@ -130,3 +131,34 @@ for index in 0 1 2; do
 done
 kafka target get-offsets --topic auth.denied --time -1 | grep -Fx 'auth.denied:0:0'
 echo 'AUTH_INTEGRATION_VERIFIED: three mechanisms, broker checkpoints and denied topic'
+
+# Rotation scenario: fresh clients only, no overlapping ownership.
+printf '%s' mirrorjam >"$work/rotation-user"
+printf '%s' "$password" >"$work/rotation-password"
+export MIRRORJAM_AUTH_ROTATION_USER_FILE="$work/rotation-user"
+export MIRRORJAM_AUTH_ROTATION_PASSWORD_FILE="$work/rotation-password"
+rotation_test() {
+  export MIRRORJAM_AUTH_ROTATION_PHASE="$1"
+  local result=0
+  timeout 120 cargo test --locked -p mirrorjam-kafka --test auth_replication -- --ignored --nocapture mounted_credentials_resume_after_rotation >"$work/rotation.log" 2>&1 || result=$?
+  if grep -Fq -e "$password" -e "$wrong_password" -e "$rotated_password" -e "$storepass" "$work/rotation.log"; then
+    echo 'Credential canary found in rotation output' >&2
+    exit 1
+  fi
+  cat "$work/rotation.log"
+  test "$result" -eq 0
+}
+rotation_test initial
+kafka target configs --alter --add-config "SCRAM-SHA-512=[iterations=8192,password=$rotated_password]" --entity-type users --entity-name mirrorjam >"$work/rotation-provision.log" 2>&1 || {
+  sed -e "s/$password/[REDACTED]/g" -e "s/$rotated_password/[REDACTED]/g" -e "s/$storepass/[REDACTED]/g" "$work/rotation-provision.log" >&2
+  exit 1
+}
+rotation_test stale
+kafka source consumer-groups --describe --group auth-replication-rotation | awk '$2 == "auth.input" && $3 == 0 && $4 == 1 { found=1 } END { exit !found }'
+printf '%s' "$rotated_password" >"$work/rotation-next"
+mv "$work/rotation-next" "$work/rotation-password"
+printf 'auth-renewed\n' | docker exec -i "$prefix-source" /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server 127.0.0.1:9092 --topic auth.input --producer-property acks=all
+rotation_test renewed
+kafka source consumer-groups --describe --group auth-replication-rotation | awk '$2 == "auth.input" && $3 == 0 && $4 == 2 { found=1 } END { exit !found }'
+kafka target get-offsets --topic auth.output.rotation --time -1 | grep -Fx 'auth.output.rotation:0:2'
+echo 'ROTATION_VERIFIED: fresh credentials and resumed checkpoint'
