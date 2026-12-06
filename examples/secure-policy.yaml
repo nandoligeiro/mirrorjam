@@ -2,6 +2,7 @@ apiVersion: mirrorjam.io/v1alpha2
 clusters:
   - name: source
     bootstrapServers: ["source.example.invalid:9093"]
+    allowedEndpoints: ["source.example.invalid:9093"]
     expectedClusterId: MkU3OEVBNTcwNTJENDM2Qk
     security:
       protocol: mtls
@@ -10,6 +11,7 @@ clusters:
       keyFile: /etc/mirrorjam/source/client.key
   - name: target
     bootstrapServers: ["target.example.invalid:9093"]
+    allowedEndpoints: ["target.example.invalid:9093"]
     expectedClusterId: NDU3OEVBNTcwNTJENDM2Qk
     security:
       protocol: sasl-scram-sha512
