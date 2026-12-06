@@ -93,7 +93,12 @@ kafka source acls --add --allow-principal User:CN=mirrorjam-client --operation R
 for topic in auth.output.0 auth.output.1 auth.output.2 auth.denied; do
   kafka target topics --create --topic "$topic" --partitions 1 --replication-factor 1
 done
-kafka target configs --alter --add-config "SCRAM-SHA-256=[iterations=8192,password=$password],SCRAM-SHA-512=[iterations=8192,password=$password]" --entity-type users --entity-name mirrorjam >/dev/null
+for mechanism in SCRAM-SHA-256 SCRAM-SHA-512; do
+  kafka target configs --alter --add-config "$mechanism=[iterations=8192,password=$password]" --entity-type users --entity-name mirrorjam >"$work/scram-provision.log" 2>&1 || {
+    sed -e "s/$password/[REDACTED]/g" -e "s/$storepass/[REDACTED]/g" "$work/scram-provision.log" >&2
+    exit 1
+  }
+done
 kafka target acls --add --allow-principal User:mirrorjam --operation Write --operation Read --topic auth.output. --resource-pattern-type prefixed
 kafka target acls --add --allow-principal User:mirrorjam --operation IdempotentWrite --cluster
 kafka target acls --add --allow-principal User:mirrorjam --operation Read --group auth-verifier
