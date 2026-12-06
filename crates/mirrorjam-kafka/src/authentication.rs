@@ -235,6 +235,28 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn mounted_credentials_are_bounded_and_reloaded() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("mirrorjam-secret-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join("credential");
+        std::fs::write(&path, "first").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let reference = path.to_str().unwrap();
+        assert_eq!(read_secret(reference).unwrap(), "first");
+        std::fs::write(&path, "second").unwrap();
+        assert_eq!(read_secret(reference).unwrap(), "second");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(read_secret(reference), Err(PortError::Rejected));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&path, "x".repeat(MAX_CREDENTIAL_BYTES + 1)).unwrap();
+        assert_eq!(read_secret(reference), Err(PortError::Rejected));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn missing_empty_oversized_or_nul_credentials_are_rejected() {
         for value in [
