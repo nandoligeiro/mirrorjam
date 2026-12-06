@@ -76,9 +76,10 @@ impl<'a> SecureClient<'a> {
                 .fetch_metadata(None, std::time::Duration::from_secs(15))
                 .map_err(|_| PortError::Unavailable)?;
             if metadata.brokers().is_empty()
-                || metadata.brokers().iter().any(|broker| {
-                    !endpoint_allowed(allowed, broker.host(), broker.port())
-                })
+                || metadata
+                    .brokers()
+                    .iter()
+                    .any(|broker| !endpoint_allowed(allowed, broker.host(), broker.port()))
             {
                 return Err(PortError::Rejected);
             }
@@ -98,7 +99,9 @@ impl<'a> SecureClient<'a> {
         if let Some(allowed) = self.allowed_endpoints {
             if allowed.is_empty()
                 || !self.tls.brokers.split(',').all(|address| {
-                    allowed.iter().any(|item| item.eq_ignore_ascii_case(address))
+                    allowed
+                        .iter()
+                        .any(|item| item.eq_ignore_ascii_case(address))
                 })
             {
                 return Err(PortError::Rejected);
@@ -213,7 +216,9 @@ fn endpoint_allowed(allowed: &[String], host: &str, port: i32) -> bool {
     } else {
         format!("{host}:{port}")
     };
-    allowed.iter().any(|item| item.eq_ignore_ascii_case(&address))
+    allowed
+        .iter()
+        .any(|item| item.eq_ignore_ascii_case(&address))
 }
 
 fn valid_env_name(name: &str) -> bool {
