@@ -229,8 +229,8 @@ fn native_egress_delivery() {
         headers: Vec::new(),
         timestamp_ms: None,
     };
-    let result = KafkaSink::secure(&client, "auth.output.egress")
-        .and_then(|mut sink| sink.deliver(&record));
+    let result =
+        KafkaSink::secure(&client, "auth.output.egress").and_then(|mut sink| sink.deliver(&record));
     match phase.as_str() {
         "allowed" | "restored" => assert!(result.is_ok()),
         "denied" => assert!(result.is_err()),
