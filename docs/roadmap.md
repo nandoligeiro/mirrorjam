@@ -21,3 +21,7 @@ Finish the Kafka walking skeleton and hardening before multi-broker implementati
 ## Walking Skeleton closure proposal
 
 See [verification ledger](../specs/001-walking-skeleton/verification.md) for evidence and explicit carry-forward of doctor. The [Kafka Production Hardening assessment](discovery/production-hardening.md) is the proposed next gate, not authorization for broad implementation or release.
+
+## v0.2.0 reliability gate
+
+[H0 detailed assessment](../specs/002-kafka-production-hardening/spec.md) proposes staged H1–H7 evidence-based acceptance. The next bounded implementation is H1a secure connection policy; no remote data movement until secure broker and topology evidence is available. Kafka-first remains the product direction.

@@ -21,3 +21,7 @@ Carry forward the assessment targets: 1M eligible retained records with zero mis
 
 ## Before broader implementation
 Assign owners, define failure injection and broker compatibility matrix, confirm deployment/security boundaries and workload, document ADRs and obtain explicit H0 go/no-go. No published releases, external pilots or production claims without corresponding approval and evidence. Apache-2.0 is still proposed. See [original architecture gate](architecture-decision-gate.md), [assessment](assessment.md), [multi-broker vision](../architecture/multi-broker-vision.md).
+
+## H0 detailed gate
+
+See [specification](../../specs/002-kafka-production-hardening/spec.md), [plan and threat model](../../specs/002-kafka-production-hardening/plan.md), [fault matrix](../../specs/002-kafka-production-hardening/fault-matrix.md) and [backlog](../../specs/002-kafka-production-hardening/tasks.md). H0 approval authorizes only the first secure connection policy slice; no reliability or production claims are granted by documentation alone.
