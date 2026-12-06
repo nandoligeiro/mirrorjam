@@ -71,25 +71,37 @@ pub enum Security {
         #[serde(rename = "caFile")]
         ca_file: String,
         #[serde(rename = "usernameEnv")]
-        username_env: String,
+        username_env: Option<String>,
         #[serde(rename = "passwordEnv")]
-        password_env: String,
+        password_env: Option<String>,
+        #[serde(rename = "usernameFile")]
+        username_file: Option<String>,
+        #[serde(rename = "passwordFile")]
+        password_file: Option<String>,
     },
     SaslPlainTls {
         #[serde(rename = "caFile")]
         ca_file: String,
         #[serde(rename = "usernameEnv")]
-        username_env: String,
+        username_env: Option<String>,
         #[serde(rename = "passwordEnv")]
-        password_env: String,
+        password_env: Option<String>,
+        #[serde(rename = "usernameFile")]
+        username_file: Option<String>,
+        #[serde(rename = "passwordFile")]
+        password_file: Option<String>,
     },
     SaslScramSha256 {
         #[serde(rename = "caFile")]
         ca_file: String,
         #[serde(rename = "usernameEnv")]
-        username_env: String,
+        username_env: Option<String>,
         #[serde(rename = "passwordEnv")]
-        password_env: String,
+        password_env: Option<String>,
+        #[serde(rename = "usernameFile")]
+        username_file: Option<String>,
+        #[serde(rename = "passwordFile")]
+        password_file: Option<String>,
     },
 }
 
@@ -243,7 +255,11 @@ fn path_ref(value: &str) -> bool {
     !value.trim().is_empty() && !value.chars().any(char::is_control)
 }
 
-fn valid_security(security: &Security) -> bool {
+fn absolute_path_ref(value: &str) -> bool {
+    path_ref(value) && std::path::Path::new(value).is_absolute()
+}
+
+fn valid_security(security: &Security, secure: bool) -> bool {
     match security {
         Security::Plaintext => true,
         Security::Tls { ca_file } => path_ref(ca_file),
@@ -261,21 +277,36 @@ fn valid_security(security: &Security) -> bool {
             ca_file,
             username_env,
             password_env,
+            username_file,
+            password_file,
         }
         | Security::SaslScramSha512 {
             ca_file,
             username_env,
             password_env,
+            username_file,
+            password_file,
         }
         | Security::SaslPlainTls {
             ca_file,
             username_env,
             password_env,
+            username_file,
+            password_file,
         } => {
             path_ref(ca_file)
-                && env_name(username_env)
-                && env_name(password_env)
-                && username_env != password_env
+                && match (username_env, password_env, username_file, password_file) {
+                    (Some(user), Some(password), None, None) => {
+                        env_name(user) && env_name(password) && user != password
+                    }
+                    (None, None, Some(user), Some(password)) => {
+                        secure
+                            && absolute_path_ref(user)
+                            && absolute_path_ref(password)
+                            && user != password
+                    }
+                    _ => false,
+                }
         }
     }
 }
@@ -306,7 +337,7 @@ pub fn parse(input: &[u8]) -> Result<ValidatedConfig, ConfigError> {
         if !identifier(&cluster.name)
             || cluster.bootstrap_servers.is_empty()
             || !cluster.bootstrap_servers.iter().all(|s| valid_address(s))
-            || !valid_security(&cluster.security)
+            || !valid_security(&cluster.security, secure)
         {
             return Err(ConfigError::InvalidCluster);
         }

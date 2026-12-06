@@ -319,6 +319,7 @@ dependencies = [
 name = "mirrorjam-kafka"
 version = "0.1.0"
 dependencies = [
+ "mirrorjam-config",
  "mirrorjam-core",
  "mirrorjam-engine",
  "rdkafka",

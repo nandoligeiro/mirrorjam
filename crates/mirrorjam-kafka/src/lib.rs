@@ -2,6 +2,9 @@
 //! Not safe for competing instances of the same source group.
 
 mod authentication;
+mod composition;
+
+pub use composition::ConfiguredClient;
 
 pub use authentication::{Authentication, SaslMechanism, SecureClient};
 

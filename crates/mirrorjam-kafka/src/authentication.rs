@@ -13,6 +13,7 @@ pub enum SaslMechanism {
 }
 
 /// References, not resolved credentials. No Debug or serialization.
+#[derive(Clone, Copy)]
 pub enum Authentication<'a> {
     Tls,
     Mtls {
@@ -23,6 +24,11 @@ pub enum Authentication<'a> {
         mechanism: SaslMechanism,
         username_env: &'a str,
         password_env: &'a str,
+    },
+    SaslFiles {
+        mechanism: SaslMechanism,
+        username_file: &'a str,
+        password_file: &'a str,
     },
 }
 
@@ -99,20 +105,76 @@ impl<'a> SecureClient<'a> {
                 }
                 let username = credential(resolve(username_env))?;
                 let password = credential(resolve(password_env))?;
-                let mechanism = match mechanism {
-                    SaslMechanism::ScramSha256 => "SCRAM-SHA-256",
-                    SaslMechanism::ScramSha512 => "SCRAM-SHA-512",
-                    SaslMechanism::Plain => "PLAIN",
-                };
-                config
-                    .set("security.protocol", "sasl_ssl")
-                    .set("sasl.mechanisms", mechanism)
-                    .set("sasl.username", username)
-                    .set("sasl.password", password);
+                apply_sasl(config, *mechanism, username, password);
+            }
+            Authentication::SaslFiles {
+                mechanism,
+                username_file,
+                password_file,
+            } => {
+                if username_file == password_file {
+                    return Err(PortError::Rejected);
+                }
+                let username = read_secret(username_file)?;
+                let password = read_secret(password_file)?;
+                apply_sasl(config, *mechanism, username, password);
             }
         }
         Ok(())
     }
+}
+
+fn apply_sasl(
+    config: &mut ClientConfig,
+    mechanism: SaslMechanism,
+    username: String,
+    password: String,
+) {
+    let mechanism = match mechanism {
+        SaslMechanism::ScramSha256 => "SCRAM-SHA-256",
+        SaslMechanism::ScramSha512 => "SCRAM-SHA-512",
+        SaslMechanism::Plain => "PLAIN",
+    };
+    config
+        .set("security.protocol", "sasl_ssl")
+        .set("sasl.mechanisms", mechanism)
+        .set("sasl.username", username)
+        .set("sasl.password", password);
+}
+
+// Trusted, administrator-controlled mounted paths only. Kubernetes symlinks
+// are supported; this is not a sandbox against concurrent hostile path swaps.
+#[cfg(unix)]
+fn read_secret(path: &str) -> Result<String, PortError> {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::path::Path::new(path);
+    if !path.is_absolute() {
+        return Err(PortError::Rejected);
+    }
+    let allowed = |metadata: &std::fs::Metadata| {
+        metadata.is_file()
+            && metadata.len() <= MAX_CREDENTIAL_BYTES as u64
+            && metadata.permissions().mode() & 0o137 == 0
+    };
+    let metadata = std::fs::metadata(path).map_err(|_| PortError::Rejected)?;
+    if !allowed(&metadata) {
+        return Err(PortError::Rejected);
+    }
+    let file = std::fs::File::open(path).map_err(|_| PortError::Rejected)?;
+    if !allowed(&file.metadata().map_err(|_| PortError::Rejected)?) {
+        return Err(PortError::Rejected);
+    }
+    let mut value = String::new();
+    file.take((MAX_CREDENTIAL_BYTES + 1) as u64)
+        .read_to_string(&mut value)
+        .map_err(|_| PortError::Rejected)?;
+    credential(Some(value))
+}
+
+#[cfg(not(unix))]
+fn read_secret(_path: &str) -> Result<String, PortError> {
+    Err(PortError::Rejected)
 }
 
 fn valid_env_name(name: &str) -> bool {
@@ -171,6 +233,28 @@ mod tests {
                 Some("true")
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mounted_credentials_are_bounded_and_reloaded() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("mirrorjam-secret-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join("credential");
+        std::fs::write(&path, "first").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let reference = path.to_str().unwrap();
+        assert_eq!(read_secret(reference).unwrap(), "first");
+        std::fs::write(&path, "second").unwrap();
+        assert_eq!(read_secret(reference).unwrap(), "second");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(read_secret(reference), Err(PortError::Rejected));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&path, "x".repeat(MAX_CREDENTIAL_BYTES + 1)).unwrap();
+        assert_eq!(read_secret(reference), Err(PortError::Rejected));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
