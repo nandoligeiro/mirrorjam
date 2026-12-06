@@ -47,6 +47,7 @@ struct Cluster {
     name: String,
     bootstrap_servers: Vec<String>,
     expected_cluster_id: Option<String>,
+    allowed_endpoints: Option<Vec<String>>,
     security: Security,
 }
 
@@ -136,6 +137,7 @@ pub struct SecureConnection<'a> {
     pub name: &'a str,
     pub bootstrap_servers: &'a [String],
     pub expected_cluster_id: &'a str,
+    pub allowed_endpoints: Option<&'a [String]>,
     pub security: &'a Security,
 }
 
@@ -175,6 +177,7 @@ impl ValidatedConfig {
                         .expected_cluster_id
                         .as_deref()
                         .ok_or(ConfigError::InvalidCluster)?,
+                    allowed_endpoints: cluster.allowed_endpoints.as_deref(),
                     security: &cluster.security,
                 })
             })
@@ -340,6 +343,26 @@ pub fn parse(input: &[u8]) -> Result<ValidatedConfig, ConfigError> {
             || !valid_security(&cluster.security, secure)
         {
             return Err(ConfigError::InvalidCluster);
+        }
+        if let Some(allowed) = &cluster.allowed_endpoints {
+            if !secure
+                || allowed.is_empty()
+                || allowed.len() > 256
+                || !allowed.iter().all(|address| valid_address(address))
+                || !cluster.bootstrap_servers.iter().all(|address| {
+                    allowed
+                        .iter()
+                        .any(|endpoint| endpoint.eq_ignore_ascii_case(address))
+                })
+            {
+                return Err(ConfigError::InvalidCluster);
+            }
+            let mut unique = BTreeSet::new();
+            for endpoint in allowed {
+                if !unique.insert(endpoint.to_ascii_lowercase()) {
+                    return Err(ConfigError::Duplicate);
+                }
+            }
         }
         if secure {
             let id = cluster
