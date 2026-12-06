@@ -1,0 +1,24 @@
+# Tasks — H0 and proposed implementation backlog
+
+- [x] Confirm PR #19 merge baseline and all nine main workflows.
+- [x] Review actual config, runtime and Kafka adapter against original FR/DIST gaps.
+- [x] Document reliability invariants, threat model, architecture candidates and fault oracle.
+- [ ] H0 review: maintainer accepts priorities and proposed direction; confirm green main. Named owner assignments, exact compatibility patches and external product research remain open.
+
+## Proposed sequence (PR numbers are indicative, not reserved)
+| Slice | Scope | Gate |
+|---|---|---|
+| H1a / next PR | Typed secure connection policy, secret references, negative config tests, no remote run | No insecure downgrade or credential output |
+| H1b | Secure two-broker fixture, actual client integration and cluster identity/endpoint trust checks | F08/F12 for supported modes, independent ACL/identity evidence |
+| H1c | mTLS, SCRAM/PLAIN as applicable, external files/rotation | Secure mode matrix and secret redaction |
+| H2a | Read-only doctor, lifecycle model, supervised poll/cancel spike | No mutation, bounded shutdown evidence |
+| H2b | Continuous single-owner runtime with safe stop/restart | F01-F04/F07/F11; no multi-replica claim |
+| H3a | Real group ownership and per-lane delivered-prefix coordination | F05 with actual stale commit oracle |
+| H3b | Multi-partition / member load and fencing | F06, no missing eligible IDs |
+| H4a | Byte/record admission, native budgets, oversize and pause/resume | F09 |
+| H4b | Classified retries and multi-flow isolation | F01/F02/F10; no silent discard |
+| H5 | Accurate operational metrics and runbooks | Independent metric oracle, bounded labels |
+| H6 | Non-host-network deployment and supply-chain hardening | F14; upgrade/rollback, SBOM/signatures |
+| H7 | Compatibility, fault/soak benchmarks and preview assessment | F13; original PRD and external product gates |
+
+Each slice is independently specified before coding, with human review. H0 merge authorizes H1a only; subsequent risky choices require evidence and review. No automatic release, no production certification, no IBM MQ/RabbitMQ implementation in this phase. Doctor is carried forward from PR #19.
