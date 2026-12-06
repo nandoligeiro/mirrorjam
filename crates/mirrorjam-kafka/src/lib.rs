@@ -1,6 +1,10 @@
 //! Experimental, manually assigned single-partition adapters.
 //! Not safe for competing instances of the same source group.
 
+mod authentication;
+
+pub use authentication::{Authentication, SaslMechanism, SecureClient};
+
 use mirrorjam_core::{Partition, RecordOffset};
 use mirrorjam_engine::{CheckpointStore, Header, PortError, Record, RecordSink, RecordSource};
 use rdkafka::client::Client;
@@ -154,8 +158,25 @@ pub fn tls_source(
     partition: Partition,
     earliest: bool,
 ) -> Result<(KafkaSource, KafkaCheckpoint, RecordOffset), PortError> {
-    let mut config = consumer_config(connection.brokers, group);
-    connection.apply(&mut config);
+    secure_source(
+        &SecureClient::tls(connection),
+        group,
+        topic,
+        partition,
+        earliest,
+    )
+}
+
+/// Experimental authenticated source; exclusive ownership remains required.
+pub fn secure_source(
+    connection: &SecureClient<'_>,
+    group: &str,
+    topic: &str,
+    partition: Partition,
+    earliest: bool,
+) -> Result<(KafkaSource, KafkaCheckpoint, RecordOffset), PortError> {
+    let mut config = consumer_config(connection.brokers(), group);
+    connection.apply(&mut config)?;
     let consumer: BaseConsumer = config.create().map_err(|_| PortError::Rejected)?;
     connection.verify(consumer.client())?;
     let start = resolve_consumer_start(&consumer, topic, partition, earliest)?;
@@ -252,7 +273,12 @@ impl KafkaSink {
 
     /// TLS-only experimental sink, verified before any delivery.
     pub fn tls(connection: &TlsConnection<'_>, topic: &str) -> Result<Self, PortError> {
-        let sink = Self::from_config(connection.brokers, topic, Some(connection))?;
+        Self::secure(&SecureClient::tls(connection), topic)
+    }
+
+    /// Experimental authenticated sink, verified before delivery.
+    pub fn secure(connection: &SecureClient<'_>, topic: &str) -> Result<Self, PortError> {
+        let sink = Self::from_config(connection.brokers(), topic, Some(connection))?;
         sink.verify_single_partition()?;
         Ok(sink)
     }
@@ -260,7 +286,7 @@ impl KafkaSink {
     fn from_config(
         brokers: &str,
         topic: &str,
-        tls: Option<&TlsConnection<'_>>,
+        tls: Option<&SecureClient<'_>>,
     ) -> Result<Self, PortError> {
         let mut config = ClientConfig::new();
         config
@@ -270,7 +296,7 @@ impl KafkaSink {
             .set("enable.idempotence", "true")
             .set("message.timeout.ms", "10000");
         if let Some(connection) = tls {
-            connection.apply(&mut config);
+            connection.apply(&mut config)?;
         }
         let producer: FutureProducer = config.create().map_err(|_| PortError::Rejected)?;
         if let Some(connection) = tls {

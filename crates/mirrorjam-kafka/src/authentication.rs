@@ -1,0 +1,191 @@
+use super::TlsConnection;
+use mirrorjam_engine::PortError;
+use rdkafka::client::Client;
+use rdkafka::{ClientConfig, ClientContext};
+
+const MAX_CREDENTIAL_BYTES: usize = 4096;
+
+#[derive(Clone, Copy)]
+pub enum SaslMechanism {
+    ScramSha256,
+    ScramSha512,
+    Plain,
+}
+
+/// References, not resolved credentials. No Debug or serialization.
+pub enum Authentication<'a> {
+    Tls,
+    Mtls {
+        certificate_file: &'a str,
+        key_file: &'a str,
+    },
+    Sasl {
+        mechanism: SaslMechanism,
+        username_env: &'a str,
+        password_env: &'a str,
+    },
+}
+
+/// Experimental secure client policy. No plaintext or native overrides.
+pub struct SecureClient<'a> {
+    tls: TlsConnection<'a>,
+    authentication: Authentication<'a>,
+}
+
+impl<'a> SecureClient<'a> {
+    pub fn new(tls: TlsConnection<'a>, authentication: Authentication<'a>) -> Self {
+        Self {
+            tls,
+            authentication,
+        }
+    }
+
+    pub(crate) fn tls(connection: &TlsConnection<'a>) -> Self {
+        Self::new(
+            TlsConnection {
+                brokers: connection.brokers,
+                ca_file: connection.ca_file,
+                expected_cluster_id: connection.expected_cluster_id,
+            },
+            Authentication::Tls,
+        )
+    }
+
+    pub(crate) fn brokers(&self) -> &str {
+        self.tls.brokers
+    }
+
+    pub(crate) fn verify<C: ClientContext>(&self, client: &Client<C>) -> Result<(), PortError> {
+        self.tls.verify(client)
+    }
+
+    pub(crate) fn apply(&self, config: &mut ClientConfig) -> Result<(), PortError> {
+        self.apply_with(config, |name| std::env::var(name).ok())
+    }
+
+    fn apply_with(
+        &self,
+        config: &mut ClientConfig,
+        resolve: impl Fn(&str) -> Option<String>,
+    ) -> Result<(), PortError> {
+        self.tls.apply(config);
+        config.set("log_level", "0");
+        match &self.authentication {
+            Authentication::Tls => {}
+            Authentication::Mtls {
+                certificate_file,
+                key_file,
+            } => {
+                if certificate_file.trim().is_empty()
+                    || key_file.trim().is_empty()
+                    || certificate_file == key_file
+                {
+                    return Err(PortError::Rejected);
+                }
+                config
+                    .set("ssl.certificate.location", *certificate_file)
+                    .set("ssl.key.location", *key_file);
+            }
+            Authentication::Sasl {
+                mechanism,
+                username_env,
+                password_env,
+            } => {
+                if !valid_env_name(username_env)
+                    || !valid_env_name(password_env)
+                    || username_env == password_env
+                {
+                    return Err(PortError::Rejected);
+                }
+                let username = credential(resolve(username_env))?;
+                let password = credential(resolve(password_env))?;
+                let mechanism = match mechanism {
+                    SaslMechanism::ScramSha256 => "SCRAM-SHA-256",
+                    SaslMechanism::ScramSha512 => "SCRAM-SHA-512",
+                    SaslMechanism::Plain => "PLAIN",
+                };
+                config
+                    .set("security.protocol", "sasl_ssl")
+                    .set("sasl.mechanisms", mechanism)
+                    .set("sasl.username", username)
+                    .set("sasl.password", password);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn valid_env_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_uppercase() || b == b'_')
+        && bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn credential(value: Option<String>) -> Result<String, PortError> {
+    value
+        .filter(|value| {
+            !value.trim().is_empty() && value.len() <= MAX_CREDENTIAL_BYTES && !value.contains('\0')
+        })
+        .ok_or(PortError::Rejected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy(mechanism: SaslMechanism) -> SecureClient<'static> {
+        SecureClient::new(
+            TlsConnection {
+                brokers: "127.0.0.1:9093",
+                ca_file: "/fixture/ca.pem",
+                expected_cluster_id: "test-id",
+            },
+            Authentication::Sasl {
+                mechanism,
+                username_env: "TEST_USER",
+                password_env: "TEST_PASSWORD",
+            },
+        )
+    }
+
+    #[test]
+    fn sasl_modes_require_tls_and_hostname_verification() {
+        for (mode, expected) in [
+            (SaslMechanism::ScramSha256, "SCRAM-SHA-256"),
+            (SaslMechanism::ScramSha512, "SCRAM-SHA-512"),
+            (SaslMechanism::Plain, "PLAIN"),
+        ] {
+            let mut config = ClientConfig::new();
+            let result = policy(mode).apply_with(&mut config, |_| Some("synthetic".into()));
+            assert!(result.is_ok());
+            assert_eq!(config.get("security.protocol"), Some("sasl_ssl"));
+            assert_eq!(config.get("sasl.mechanisms"), Some(expected));
+            assert_eq!(
+                config.get("ssl.endpoint.identification.algorithm"),
+                Some("https")
+            );
+            assert_eq!(
+                config.get("enable.ssl.certificate.verification"),
+                Some("true")
+            );
+        }
+    }
+
+    #[test]
+    fn missing_empty_oversized_or_nul_credentials_are_rejected() {
+        for value in [
+            None,
+            Some(String::new()),
+            Some(" ".into()),
+            Some("a\0b".into()),
+            Some("x".repeat(MAX_CREDENTIAL_BYTES + 1)),
+        ] {
+            let mut config = ClientConfig::new();
+            let result = policy(SaslMechanism::Plain).apply_with(&mut config, |_| value.clone());
+            assert_eq!(result, Err(PortError::Rejected));
+            assert!(config.get("sasl.password").is_none());
+        }
+    }
+}
