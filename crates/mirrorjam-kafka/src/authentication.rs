@@ -69,6 +69,7 @@ impl<'a> SecureClient<'a> {
         resolve: impl Fn(&str) -> Option<String>,
     ) -> Result<(), PortError> {
         self.tls.apply(config);
+        config.set("log_level", "0");
         match &self.authentication {
             Authentication::Tls => {}
             Authentication::Mtls {
@@ -125,9 +126,7 @@ fn valid_env_name(name: &str) -> bool {
 fn credential(value: Option<String>) -> Result<String, PortError> {
     value
         .filter(|value| {
-            !value.trim().is_empty()
-                && value.len() <= MAX_CREDENTIAL_BYTES
-                && !value.contains('\0')
+            !value.trim().is_empty() && value.len() <= MAX_CREDENTIAL_BYTES && !value.contains('\0')
         })
         .ok_or(PortError::Rejected)
 }
@@ -184,8 +183,7 @@ mod tests {
             Some("x".repeat(MAX_CREDENTIAL_BYTES + 1)),
         ] {
             let mut config = ClientConfig::new();
-            let result = policy(SaslMechanism::Plain)
-                .apply_with(&mut config, |_| value.clone());
+            let result = policy(SaslMechanism::Plain).apply_with(&mut config, |_| value.clone());
             assert_eq!(result, Err(PortError::Rejected));
             assert!(config.get("sasl.password").is_none());
         }
