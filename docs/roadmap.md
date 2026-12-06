@@ -17,3 +17,7 @@ P1: regex allowlist, OAuth, quotas, authenticated pause, explicit error policies
 ## Kafka-first evolution decision
 
 Finish the Kafka walking skeleton and hardening before multi-broker implementation. IBM MQ and RabbitMQ are priority future sources, with other brokers assessed individually. See [multi-broker vision](architecture/multi-broker-vision.md). Distribution of the experimental Kafka artifact does not imply production readiness.
+
+## Walking Skeleton closure proposal
+
+See [verification ledger](../specs/001-walking-skeleton/verification.md) for evidence and explicit carry-forward of doctor. The [Kafka Production Hardening assessment](discovery/production-hardening.md) is the proposed next gate, not authorization for broad implementation or release.

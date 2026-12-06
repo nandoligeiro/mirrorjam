@@ -1,11 +1,18 @@
-# Tasks — conditional on maintainer approval of architecture gate
+# Tasks — experimental Walking Skeleton verification
+
 - [x] Maintainer merges architecture decision gate; confirm main green (PR #9).
-- [ ] Foundation slice: see [specify/plan/tasks/verify](foundation.md).
-- [ ] Pin toolchain, select compatible dependencies, create root workspace and commit actual generated Cargo.lock. Run fmt, clippy, tests with --locked where supported.
-- [ ] Evaluate maintained YAML parser and implement strict versioned config; validate unknown fields, flow topology and secret redaction.
-- [ ] Add CLI validate/doctor/run/version; explicit experimental status.
-- [ ] Add minimal safe smoke path using engine-owned ports and Kafka adapter; no commit before target ACK.
-- [ ] Add two-cluster Compose and deterministic smoke test.
-- [ ] Add minimal health/readiness/metrics, nonroot local OCI build and Helm chart.
-- [ ] Verify kind installation, CI and acceptance; report limits. No public release without approval.
-- [ ] Carry forward deferred gates from docs/discovery/architecture-decision-gate.md; do not mark them complete on skeleton merge.
+- [x] Foundation slice (PR #10): workspace, pinned toolchain, core and experimental CLI.
+- [x] Strict versioned YAML and locked dependencies (PR #11).
+- [x] Sequential engine ports and in-memory invariants (PR #12).
+- [x] Experimental Kafka adapter and actual generated lock (PR #13).
+- [x] Two-cluster product E2E and controlled restart (PR #14).
+- [x] Restricted CLI runtime (PR #15): validate/run/version/help.
+- [x] Basic loopback health/readiness/metrics (PR #16).
+- [x] Local nonroot OCI image, native AMD64/ARM64 smoke (PR #17).
+- [x] Helm chart and isolated Kind replication verification (PR #18).
+- [x] Consolidate baseline evidence, requirements, quickstart and limitations (PR #19 proposal).
+- [ ] Maintainer accepts explicit doctor carry-forward and PR #19 checks; confirm main green.
+- [ ] Implement doctor (FR-11 partial; proposed carry-forward into hardening).
+- [ ] Satisfy deferred production, performance, security, compatibility and release gates separately.
+
+See [verification ledger](verification.md). Checked items are bounded experimental scope, not full PRD or production acceptance. No release/publication approval.
