@@ -9,7 +9,7 @@
 | Slice | Scope | Gate |
 |---|---|---|
 | H1a / PR #21 | [Typed secure connection policy](h1a-secure-policy.md), secret references, negative config tests, no remote run | No insecure downgrade or credential output |
-| H1b | Secure two-broker fixture, actual client integration and cluster identity/endpoint trust checks | F08/F12 for supported modes, independent ACL/identity evidence |
+| H1b / PR #22 | [TLS adapter and two-broker fixture](h1b-tls.md); advertised endpoint policy and v1alpha2 composition remain follow-up gates | F08/F12 for supported modes, independent ACL/identity evidence |
 | H1c | mTLS, SCRAM/PLAIN as applicable, external files/rotation | Secure mode matrix and secret redaction |
 | H2a | Read-only doctor, lifecycle model, supervised poll/cancel spike | No mutation, bounded shutdown evidence |
 | H2b | Continuous single-owner runtime with safe stop/restart | F01-F04/F07/F11; no multi-replica claim |

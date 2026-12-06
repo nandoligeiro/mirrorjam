@@ -3,10 +3,11 @@
 
 use mirrorjam_core::{Partition, RecordOffset};
 use mirrorjam_engine::{CheckpointStore, Header, PortError, Record, RecordSink, RecordSource};
+use rdkafka::client::Client;
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer};
 use rdkafka::message::{Header as KafkaHeader, Headers, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord, Producer};
-use rdkafka::{ClientConfig, Message, Offset, TopicPartitionList};
+use rdkafka::{ClientConfig, ClientContext, Message, Offset, TopicPartitionList};
 use std::rc::Rc;
 use std::time::Duration;
 use tokio::runtime::{Builder, Runtime};
@@ -28,6 +29,35 @@ pub struct KafkaSink {
     producer: FutureProducer,
     runtime: Runtime,
     topic: String,
+}
+
+/// TLS-only connection for the isolated integration slice.
+/// Expected identity is checked on the same native client used for I/O.
+pub struct TlsConnection<'a> {
+    pub brokers: &'a str,
+    pub ca_file: &'a str,
+    pub expected_cluster_id: &'a str,
+}
+
+impl TlsConnection<'_> {
+    fn apply(&self, config: &mut ClientConfig) {
+        config
+            .set("bootstrap.servers", self.brokers)
+            .set("security.protocol", "ssl")
+            .set("ssl.ca.location", self.ca_file)
+            .set("enable.ssl.certificate.verification", "true")
+            .set("ssl.endpoint.identification.algorithm", "https");
+    }
+
+    fn verify<C: ClientContext>(&self, client: &Client<C>) -> Result<(), PortError> {
+        let id = client
+            .fetch_cluster_id(Duration::from_secs(15))
+            .ok_or(PortError::Unavailable)?;
+        if id != self.expected_cluster_id {
+            return Err(PortError::Rejected);
+        }
+        Ok(())
+    }
 }
 
 fn consumer_config(brokers: &str, group: &str) -> ClientConfig {
@@ -55,6 +85,15 @@ pub fn resolve_start(
     let consumer: BaseConsumer = consumer_config(brokers, group)
         .create()
         .map_err(|_| PortError::Rejected)?;
+    resolve_consumer_start(&consumer, topic, partition, earliest)
+}
+
+fn resolve_consumer_start(
+    consumer: &BaseConsumer,
+    topic: &str,
+    partition: Partition,
+    earliest: bool,
+) -> Result<RecordOffset, PortError> {
     let timeout = Duration::from_secs(15);
     let metadata = consumer
         .fetch_metadata(Some(topic), timeout)
@@ -103,6 +142,33 @@ pub fn assigned_source(
     let consumer: BaseConsumer = consumer_config(brokers, group)
         .create()
         .map_err(|_| PortError::Rejected)?;
+    assign_consumer(consumer, topic, partition, start)
+}
+
+/// Experimental TLS source; resolves the checkpoint on the verified client.
+/// Exclusive group ownership remains an external prerequisite.
+pub fn tls_source(
+    connection: &TlsConnection<'_>,
+    group: &str,
+    topic: &str,
+    partition: Partition,
+    earliest: bool,
+) -> Result<(KafkaSource, KafkaCheckpoint, RecordOffset), PortError> {
+    let mut config = consumer_config(connection.brokers, group);
+    connection.apply(&mut config);
+    let consumer: BaseConsumer = config.create().map_err(|_| PortError::Rejected)?;
+    connection.verify(consumer.client())?;
+    let start = resolve_consumer_start(&consumer, topic, partition, earliest)?;
+    let (source, checkpoint) = assign_consumer(consumer, topic, partition, start)?;
+    Ok((source, checkpoint, start))
+}
+
+fn assign_consumer(
+    consumer: BaseConsumer,
+    topic: &str,
+    partition: Partition,
+    start: RecordOffset,
+) -> Result<(KafkaSource, KafkaCheckpoint), PortError> {
     let mut assignment = TopicPartitionList::new();
     assignment
         .add_partition_offset(topic, partition.get(), Offset::Offset(start.get()))
@@ -181,14 +247,35 @@ impl KafkaSink {
     /// Standalone blocking adapter; must not run inside an async executor.
     /// Plaintext test environments only in this slice.
     pub fn new(brokers: &str, topic: &str) -> Result<Self, PortError> {
-        let producer = ClientConfig::new()
+        Self::from_config(brokers, topic, None)
+    }
+
+    /// TLS-only experimental sink, verified before any delivery.
+    pub fn tls(connection: &TlsConnection<'_>, topic: &str) -> Result<Self, PortError> {
+        let sink = Self::from_config(connection.brokers, topic, Some(connection))?;
+        sink.verify_single_partition()?;
+        Ok(sink)
+    }
+
+    fn from_config(
+        brokers: &str,
+        topic: &str,
+        tls: Option<&TlsConnection<'_>>,
+    ) -> Result<Self, PortError> {
+        let mut config = ClientConfig::new();
+        config
             .set("bootstrap.servers", brokers)
             .set("allow.auto.create.topics", "false")
             .set("acks", "all")
             .set("enable.idempotence", "true")
-            .set("message.timeout.ms", "10000")
-            .create()
-            .map_err(|_| PortError::Rejected)?;
+            .set("message.timeout.ms", "10000");
+        if let Some(connection) = tls {
+            connection.apply(&mut config);
+        }
+        let producer: FutureProducer = config.create().map_err(|_| PortError::Rejected)?;
+        if let Some(connection) = tls {
+            connection.verify(producer.client())?;
+        }
         let runtime = Builder::new_current_thread()
             .enable_time()
             .build()
