@@ -167,7 +167,6 @@ fn mounted_credentials_resume_after_rotation() {
         }
     }
     drop(engine);
-    let (_, _, position) =
-        secure_source(&source, group, "auth.input", partition, true).unwrap();
+    let (_, _, position) = secure_source(&source, group, "auth.input", partition, true).unwrap();
     assert_eq!(position.get(), expected + 1);
 }
