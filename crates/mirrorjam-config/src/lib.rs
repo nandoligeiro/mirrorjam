@@ -300,7 +300,9 @@ fn valid_security(security: &Security, secure: bool) -> bool {
                         env_name(user) && env_name(password) && user != password
                     }
                     (None, None, Some(user), Some(password)) => {
-                        secure && absolute_path_ref(user) && absolute_path_ref(password)
+                        secure
+                            && absolute_path_ref(user)
+                            && absolute_path_ref(password)
                             && user != password
                     }
                     _ => false,
