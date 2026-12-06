@@ -13,6 +13,7 @@ pub enum SaslMechanism {
 }
 
 /// References, not resolved credentials. No Debug or serialization.
+#[derive(Clone, Copy)]
 pub enum Authentication<'a> {
     Tls,
     Mtls {
