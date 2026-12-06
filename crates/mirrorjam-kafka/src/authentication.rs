@@ -36,6 +36,7 @@ pub enum Authentication<'a> {
 pub struct SecureClient<'a> {
     tls: TlsConnection<'a>,
     authentication: Authentication<'a>,
+    allowed_endpoints: Option<&'a [String]>,
 }
 
 impl<'a> SecureClient<'a> {
@@ -43,7 +44,14 @@ impl<'a> SecureClient<'a> {
         Self {
             tls,
             authentication,
+            allowed_endpoints: None,
         }
+    }
+
+    /// Startup metadata check only; external egress enforcement is required.
+    pub fn with_allowed_endpoints(mut self, endpoints: &'a [String]) -> Self {
+        self.allowed_endpoints = Some(endpoints);
+        self
     }
 
     pub(crate) fn tls(connection: &TlsConnection<'a>) -> Self {
@@ -62,7 +70,20 @@ impl<'a> SecureClient<'a> {
     }
 
     pub(crate) fn verify<C: ClientContext>(&self, client: &Client<C>) -> Result<(), PortError> {
-        self.tls.verify(client)
+        self.tls.verify(client)?;
+        if let Some(allowed) = self.allowed_endpoints {
+            let metadata = client
+                .fetch_metadata(None, std::time::Duration::from_secs(15))
+                .map_err(|_| PortError::Unavailable)?;
+            if metadata.brokers().is_empty()
+                || metadata.brokers().iter().any(|broker| {
+                    !endpoint_allowed(allowed, broker.host(), broker.port())
+                })
+            {
+                return Err(PortError::Rejected);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn apply(&self, config: &mut ClientConfig) -> Result<(), PortError> {
@@ -74,6 +95,15 @@ impl<'a> SecureClient<'a> {
         config: &mut ClientConfig,
         resolve: impl Fn(&str) -> Option<String>,
     ) -> Result<(), PortError> {
+        if let Some(allowed) = self.allowed_endpoints {
+            if allowed.is_empty()
+                || !self.tls.brokers.split(',').all(|address| {
+                    allowed.iter().any(|item| item.eq_ignore_ascii_case(address))
+                })
+            {
+                return Err(PortError::Rejected);
+            }
+        }
         self.tls.apply(config);
         config.set("log_level", "0");
         match &self.authentication {
@@ -177,6 +207,15 @@ fn read_secret(_path: &str) -> Result<String, PortError> {
     Err(PortError::Rejected)
 }
 
+fn endpoint_allowed(allowed: &[String], host: &str, port: i32) -> bool {
+    let address = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    allowed.iter().any(|item| item.eq_ignore_ascii_case(&address))
+}
+
 fn valid_env_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes
@@ -210,6 +249,23 @@ mod tests {
                 password_env: "TEST_PASSWORD",
             },
         )
+    }
+
+    #[test]
+    fn endpoint_policy_matches_exact_host_and_port() {
+        let allowed = vec!["broker.example:9093".into(), "[::1]:9093".into()];
+        assert!(endpoint_allowed(&allowed, "BROKER.example", 9093));
+        assert!(endpoint_allowed(&allowed, "::1", 9093));
+        assert!(!endpoint_allowed(&allowed, "broker.example", 9092));
+        assert!(!endpoint_allowed(&allowed, "other.example", 9093));
+        assert!(!endpoint_allowed(&[], "broker.example", 9093));
+        let client = policy(SaslMechanism::Plain).with_allowed_endpoints(&allowed);
+        let mut config = ClientConfig::new();
+        assert_eq!(
+            client.apply_with(&mut config, |_| Some("synthetic".into())),
+            Err(PortError::Rejected)
+        );
+        assert!(config.get("sasl.password").is_none());
     }
 
     #[test]
