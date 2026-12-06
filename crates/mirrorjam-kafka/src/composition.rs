@@ -9,6 +9,7 @@ pub struct ConfiguredClient<'a> {
     expected_cluster_id: &'a str,
     ca_file: &'a str,
     authentication: Authentication<'a>,
+    allowed_endpoints: Option<&'a [String]>,
 }
 
 impl<'a> ConfiguredClient<'a> {
@@ -81,20 +82,25 @@ impl<'a> ConfiguredClient<'a> {
             expected_cluster_id: policy.expected_cluster_id,
             ca_file,
             authentication,
+            allowed_endpoints: policy.allowed_endpoints,
         })
     }
 
     /// Construct a fresh client policy. Each native client creation resolves
     /// credential references again; existing native clients are unchanged.
     pub fn client(&self) -> SecureClient<'_> {
-        SecureClient::new(
+        let client = SecureClient::new(
             TlsConnection {
                 brokers: &self.brokers,
                 ca_file: self.ca_file,
                 expected_cluster_id: self.expected_cluster_id,
             },
             self.authentication,
-        )
+        );
+        match self.allowed_endpoints {
+            Some(endpoints) => client.with_allowed_endpoints(endpoints),
+            None => client,
+        }
     }
 }
 
