@@ -13,7 +13,8 @@
 | H1c.1 / PR #23 | [Typed authenticated client and environment credential resolution](h1c-auth-policy.md) | Unit mapping and rejection tests |
 | H1c.2 / PR #24 | [Real mTLS/SASL mixed broker integration and negative controls](h1c-auth-integration.md) | Secure mode matrix and secret redaction |
 | H1c.3a / PR #25 | [v1alpha2 composition and mounted secret files](h1c-secret-composition.md) | Offline composition and bounded credential tests |
-| H1c.3b | Endpoint trust and egress enforcement, real mounted credential and rotation evidence | Secure runtime prerequisite evidence |
+| H1c.3b | [Startup endpoint admission and controlled mounted credential renewal](h1c-endpoint-rotation.md) | Exact-head preflight and real rotation evidence |
+| H1c.3c | Declarative endpoint trust, enforced egress and independent negative connection oracle | Mandatory secure runtime prerequisite |
 | H2a | Read-only doctor, lifecycle model, supervised poll/cancel spike | No mutation, bounded shutdown evidence |
 | H2b | Continuous single-owner runtime with safe stop/restart | F01-F04/F07/F11; no multi-replica claim |
 | H3a | Real group ownership and per-lane delivered-prefix coordination | F05 with actual stale commit oracle |
