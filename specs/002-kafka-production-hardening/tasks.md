@@ -3,12 +3,12 @@
 - [x] Confirm PR #19 merge baseline and all nine main workflows.
 - [x] Review actual config, runtime and Kafka adapter against original FR/DIST gaps.
 - [x] Document reliability invariants, threat model, architecture candidates and fault oracle.
-- [ ] H0 review: maintainer accepts priorities and proposed direction; confirm green main. Named owner assignments, exact compatibility patches and external product research remain open.
+- [x] H0 review: PR #20 merged and main 9/9 green. Maintainer accepts priorities and proposed direction. Named owner assignments, exact compatibility patches and external product research remain open.
 
 ## Proposed sequence (PR numbers are indicative, not reserved)
 | Slice | Scope | Gate |
 |---|---|---|
-| H1a / next PR | Typed secure connection policy, secret references, negative config tests, no remote run | No insecure downgrade or credential output |
+| H1a / PR #21 | [Typed secure connection policy](h1a-secure-policy.md), secret references, negative config tests, no remote run | No insecure downgrade or credential output |
 | H1b | Secure two-broker fixture, actual client integration and cluster identity/endpoint trust checks | F08/F12 for supported modes, independent ACL/identity evidence |
 | H1c | mTLS, SCRAM/PLAIN as applicable, external files/rotation | Secure mode matrix and secret redaction |
 | H2a | Read-only doctor, lifecycle model, supervised poll/cancel spike | No mutation, bounded shutdown evidence |

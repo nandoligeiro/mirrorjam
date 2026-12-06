@@ -46,16 +46,42 @@ struct Document {
 struct Cluster {
     name: String,
     bootstrap_servers: Vec<String>,
+    expected_cluster_id: Option<String>,
     security: Security,
 }
 
+/// Security references only; never contains resolved credentials.
 #[derive(Deserialize)]
 #[serde(tag = "protocol", rename_all = "kebab-case", deny_unknown_fields)]
-enum Security {
+pub enum Security {
     Plaintext,
     Tls {
         #[serde(rename = "caFile")]
         ca_file: String,
+    },
+    Mtls {
+        #[serde(rename = "caFile")]
+        ca_file: String,
+        #[serde(rename = "certificateFile")]
+        certificate_file: String,
+        #[serde(rename = "keyFile")]
+        key_file: String,
+    },
+    SaslScramSha512 {
+        #[serde(rename = "caFile")]
+        ca_file: String,
+        #[serde(rename = "usernameEnv")]
+        username_env: String,
+        #[serde(rename = "passwordEnv")]
+        password_env: String,
+    },
+    SaslPlainTls {
+        #[serde(rename = "caFile")]
+        ca_file: String,
+        #[serde(rename = "usernameEnv")]
+        username_env: String,
+        #[serde(rename = "passwordEnv")]
+        password_env: String,
     },
     SaslScramSha256 {
         #[serde(rename = "caFile")]
@@ -93,6 +119,14 @@ enum OffsetReset {
 
 pub struct ValidatedConfig(Document);
 
+/// Borrowed connection policy from a validated v1alpha2 document.
+pub struct SecureConnection<'a> {
+    pub name: &'a str,
+    pub bootstrap_servers: &'a [String],
+    pub expected_cluster_id: &'a str,
+    pub security: &'a Security,
+}
+
 /// Restricted projection for the disposable local runtime.
 pub struct LocalFlow<'a> {
     pub source_brokers: String,
@@ -113,6 +147,28 @@ fn local_plaintext(cluster: &Cluster) -> bool {
 }
 
 impl ValidatedConfig {
+    /// Offline policy projection, not a connected or authenticated client.
+    pub fn secure_connections(&self) -> Result<Vec<SecureConnection<'_>>, ConfigError> {
+        if self.0.api_version != "mirrorjam.io/v1alpha2" {
+            return Err(ConfigError::Version);
+        }
+        self.0
+            .clusters
+            .iter()
+            .map(|cluster| {
+                Ok(SecureConnection {
+                    name: &cluster.name,
+                    bootstrap_servers: &cluster.bootstrap_servers,
+                    expected_cluster_id: cluster
+                        .expected_cluster_id
+                        .as_deref()
+                        .ok_or(ConfigError::InvalidCluster)?,
+                    security: &cluster.security,
+                })
+            })
+            .collect()
+    }
+
     pub fn experimental_local_flow(&self) -> Result<LocalFlow<'_>, &'static str> {
         let [flow] = self.0.flows.as_slice() else {
             return Err("Experimental runtime requires exactly one flow.");
@@ -184,14 +240,34 @@ fn valid_address(value: &str) -> bool {
 }
 
 fn path_ref(value: &str) -> bool {
-    !value.is_empty() && !value.chars().any(char::is_control)
+    !value.trim().is_empty() && !value.chars().any(char::is_control)
 }
 
 fn valid_security(security: &Security) -> bool {
     match security {
         Security::Plaintext => true,
         Security::Tls { ca_file } => path_ref(ca_file),
+        Security::Mtls {
+            ca_file,
+            certificate_file,
+            key_file,
+        } => {
+            path_ref(ca_file)
+                && path_ref(certificate_file)
+                && path_ref(key_file)
+                && certificate_file != key_file
+        }
         Security::SaslScramSha256 {
+            ca_file,
+            username_env,
+            password_env,
+        }
+        | Security::SaslScramSha512 {
+            ca_file,
+            username_env,
+            password_env,
+        }
+        | Security::SaslPlainTls {
             ca_file,
             username_env,
             password_env,
@@ -210,9 +286,11 @@ pub fn parse(input: &[u8]) -> Result<ValidatedConfig, ConfigError> {
     }
     // Do not return parser errors: they can contain user-supplied secret values.
     let doc: Document = yaml_serde::from_slice(input).map_err(|_| ConfigError::Syntax)?;
-    if doc.api_version != "mirrorjam.io/v1alpha1" {
-        return Err(ConfigError::Version);
-    }
+    let secure = match doc.api_version.as_str() {
+        "mirrorjam.io/v1alpha1" => false,
+        "mirrorjam.io/v1alpha2" => true,
+        _ => return Err(ConfigError::Version),
+    };
     if doc.clusters.len() < 2
         || doc.clusters.len() > 64
         || doc.flows.is_empty()
@@ -223,11 +301,31 @@ pub fn parse(input: &[u8]) -> Result<ValidatedConfig, ConfigError> {
 
     let mut names = BTreeSet::new();
     let mut addresses = BTreeSet::new();
+    let mut cluster_ids = BTreeSet::new();
     for cluster in &doc.clusters {
         if !identifier(&cluster.name)
             || cluster.bootstrap_servers.is_empty()
             || !cluster.bootstrap_servers.iter().all(|s| valid_address(s))
             || !valid_security(&cluster.security)
+        {
+            return Err(ConfigError::InvalidCluster);
+        }
+        if secure {
+            let id = cluster
+                .expected_cluster_id
+                .as_deref()
+                .ok_or(ConfigError::InvalidCluster)?;
+            if !identifier(id) || matches!(cluster.security, Security::Plaintext) {
+                return Err(ConfigError::InvalidCluster);
+            }
+            if !cluster_ids.insert(id) {
+                return Err(ConfigError::Duplicate);
+            }
+        } else if cluster.expected_cluster_id.is_some()
+            || !matches!(
+                cluster.security,
+                Security::Plaintext | Security::Tls { .. } | Security::SaslScramSha256 { .. }
+            )
         {
             return Err(ConfigError::InvalidCluster);
         }
