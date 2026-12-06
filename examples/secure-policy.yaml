@@ -1,0 +1,28 @@
+apiVersion: mirrorjam.io/v1alpha2
+clusters:
+  - name: source
+    bootstrapServers: ["source.example.invalid:9093"]
+    expectedClusterId: MkU3OEVBNTcwNTJENDM2Qk
+    security:
+      protocol: mtls
+      caFile: /etc/mirrorjam/source/ca.pem
+      certificateFile: /etc/mirrorjam/source/client.pem
+      keyFile: /etc/mirrorjam/source/client.key
+  - name: target
+    bootstrapServers: ["target.example.invalid:9093"]
+    expectedClusterId: NDU3OEVBNTcwNTJENDM2Qk
+    security:
+      protocol: sasl-scram-sha512
+      caFile: /etc/mirrorjam/target/ca.pem
+      usernameEnv: TARGET_KAFKA_USERNAME
+      passwordEnv: TARGET_KAFKA_PASSWORD
+flows:
+  - name: orders
+    source:
+      cluster: source
+      topic: orders
+    target:
+      cluster: target
+      topic: orders-replica
+    consumerGroup: mirrorjam-orders
+    offsetReset: earliest
