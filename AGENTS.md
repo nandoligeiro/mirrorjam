@@ -12,4 +12,4 @@
 ## Pre-PR verification
 
 - Before opening a ready-for-review PR, run `cargo fmt --all`, then `bash scripts/preflight.sh` with the pinned toolchain and native dependencies installed. Commit all formatting and the Cargo-generated lockfile; never fabricate dependency checksums.
-- If local tooling is unavailable, use a draft PR for remote verification, explicitly record the limitation, and only mark ready after all required checks pass. Do not ask maintainers to repeatedly triage expected failures. Never weaken locked builds or lint gates.
+- If local tooling is unavailable, push a `feat/`, `fix/`, `chore/` or `docs/` branch and inspect the Increment CI push run for the exact candidate head SHA before opening the functional PR. Correct any failures on that branch and verify the new SHA; never reuse an older green run. Open the PR as draft only after the branch gate passes, then require all PR checks before marking ready. The bootstrap PR enabling this trigger is the sole transition exception. Record limitations, never ask maintainers to repeatedly triage expected failures, and never weaken locked builds or lint gates.
