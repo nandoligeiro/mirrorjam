@@ -114,3 +114,59 @@ fn mixed_authentication_replication() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires disposable authenticated Kafka brokers"]
+fn mounted_credentials_resume_after_rotation() {
+    let ca = std::env::var("MIRRORJAM_AUTH_CA").unwrap();
+    let cert = std::env::var("MIRRORJAM_AUTH_CERT").unwrap();
+    let key = std::env::var("MIRRORJAM_AUTH_KEY").unwrap();
+    let user_file = std::env::var("MIRRORJAM_AUTH_ROTATION_USER_FILE").unwrap();
+    let password_file = std::env::var("MIRRORJAM_AUTH_ROTATION_PASSWORD_FILE").unwrap();
+    let phase = std::env::var("MIRRORJAM_AUTH_ROTATION_PHASE").unwrap();
+    let partition = Partition::new(0).unwrap();
+    let source_endpoints = vec!["127.0.0.1:39094".into()];
+    let target_endpoints = vec!["127.0.0.1:49094".into()];
+    let source = source(&ca, &cert, &key).with_allowed_endpoints(&source_endpoints);
+    let target = SecureClient::new(
+        TlsConnection {
+            brokers: "127.0.0.1:49094",
+            ca_file: &ca,
+            expected_cluster_id: TARGET_ID,
+        },
+        Authentication::SaslFiles {
+            mechanism: SaslMechanism::ScramSha512,
+            username_file: &user_file,
+            password_file: &password_file,
+        },
+    )
+    .with_allowed_endpoints(&target_endpoints);
+    let group = "auth-replication-rotation";
+    let topic = "auth.output.rotation";
+    let (input, checkpoint, start) =
+        secure_source(&source, group, "auth.input", partition, true).unwrap();
+    if phase == "stale" {
+        assert_eq!(start.get(), 1);
+        assert!(KafkaSink::secure(&target, topic).is_err());
+        return;
+    }
+    let expected = match phase.as_str() {
+        "initial" => 0,
+        "renewed" => 1,
+        _ => panic!("invalid fixture phase"),
+    };
+    assert_eq!(start.get(), expected);
+    let sink = KafkaSink::secure(&target, topic).unwrap();
+    let mut engine = Engine::new(input, sink, checkpoint, partition, start);
+    let deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        assert!(Instant::now() < deadline);
+        if let Step::Committed { next_offset } = engine.step().unwrap() {
+            assert_eq!(next_offset, expected + 1);
+            break;
+        }
+    }
+    drop(engine);
+    let (_, _, position) = secure_source(&source, group, "auth.input", partition, true).unwrap();
+    assert_eq!(position.get(), expected + 1);
+}
