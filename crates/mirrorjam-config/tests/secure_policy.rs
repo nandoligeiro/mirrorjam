@@ -53,10 +53,7 @@ fn accepts_only_explicit_encrypted_protocols() {
 
 #[test]
 fn rejects_missing_duplicate_or_invalid_expected_identity() {
-    let input = SECURE.replace(
-        "    expectedClusterId: MkU3OEVBNTcwNTJENDM2Qk\n",
-        "",
-    );
+    let input = SECURE.replace("    expectedClusterId: MkU3OEVBNTcwNTJENDM2Qk\n", "");
     assert_eq!(
         parse(input.as_bytes()).err(),
         Some(ConfigError::InvalidCluster)
@@ -82,10 +79,7 @@ fn rejects_inline_credentials_and_tls_bypass_without_echo() {
             "protocol: mtls",
             "protocol: mtls\n      nativeOptions: {ssl.endpoint.identification.algorithm: none}",
         ),
-        SECURE.replace(
-            "      keyFile: /etc/mirrorjam/source/client.key\n",
-            "",
-        ),
+        SECURE.replace("      keyFile: /etc/mirrorjam/source/client.key\n", ""),
     ] {
         assert_eq!(parse(input.as_bytes()).err(), Some(ConfigError::Syntax));
     }
