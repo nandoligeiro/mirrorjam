@@ -22,7 +22,11 @@ fn source<'a>(ca: &'a str, cert: &'a str, key: &'a str) -> SecureClient<'a> {
     )
 }
 
-fn target(ca: &str, mechanism: SaslMechanism, password_env: &'static str) -> SecureClient<'_> {
+fn target<'a>(
+    ca: &'a str,
+    mechanism: SaslMechanism,
+    password_env: &'static str,
+) -> SecureClient<'a> {
     SecureClient::new(
         TlsConnection {
             brokers: "127.0.0.1:49094",
