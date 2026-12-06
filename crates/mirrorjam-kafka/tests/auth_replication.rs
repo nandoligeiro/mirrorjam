@@ -170,3 +170,29 @@ fn mounted_credentials_resume_after_rotation() {
     let (_, _, position) = secure_source(&source, group, "auth.input", partition, true).unwrap();
     assert_eq!(position.get(), expected + 1);
 }
+
+#[test]
+#[ignore = "requires disposable authenticated Kafka brokers"]
+fn advertised_endpoint_rejected() {
+    let ca = std::env::var("MIRRORJAM_AUTH_CA").unwrap();
+    let allowed = vec!["127.0.0.1:49095".into()];
+    let client = SecureClient::new(
+        TlsConnection {
+            brokers: "127.0.0.1:49095",
+            ca_file: &ca,
+            expected_cluster_id: TARGET_ID,
+        },
+        Authentication::Sasl {
+            mechanism: SaslMechanism::Plain,
+            username_env: "MIRRORJAM_AUTH_USER",
+            password_env: "MIRRORJAM_AUTH_PASSWORD",
+        },
+    );
+    // Positive control: the alias is reachable with the same credentials.
+    assert!(KafkaSink::secure(&client, "auth.output.0").is_ok());
+    let restricted = client.with_allowed_endpoints(&allowed);
+    assert!(matches!(
+        KafkaSink::secure(&restricted, "auth.output.0"),
+        Err(mirrorjam_engine::PortError::Rejected)
+    ));
+}

@@ -16,8 +16,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Native dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libssl-dev
+        run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libssl-dev iproute2 nftables
       - name: Compile integration test
         run: cargo test --locked -p mirrorjam-kafka --test auth_replication --no-run
       - name: Authenticated replication and negative checks
         run: bash scripts/auth-integration.sh
+      - name: Isolated network egress fixture
+        run: bash scripts/egress-fixture.sh

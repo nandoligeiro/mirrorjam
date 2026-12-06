@@ -80,7 +80,9 @@ listener.name.secure.scram-sha-512.sasl.jaas.config=org.apache.kafka.common.secu
 listener.name.secure.plain.sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required user_mirrorjam="$password";
 EOF
   fi
-  docker run -d --name "$prefix-$name" --user "$(id -u):$(id -g)" -e HOME=/tmp -e KAFKA_LOG4J_OPTS=-Dlog4j2.configurationFile=/opt/kafka/config/log4j2.yaml -e LOG_DIR=/tmp -p "127.0.0.1:$port:9094" -v "$work/$name:/fixture:ro" --entrypoint /bin/bash apache/kafka:4.0.2 -c "/opt/kafka/bin/kafka-storage.sh format -t $id -c /fixture/server.properties && exec /opt/kafka/bin/kafka-server-start.sh /fixture/server.properties" >/dev/null
+  extra_ports=()
+  if [[ "$name" == target ]]; then extra_ports=(-p 127.0.0.1:49095:9094); fi
+  docker run -d "${extra_ports[@]}" --name "$prefix-$name" --user "$(id -u):$(id -g)" -e HOME=/tmp -e KAFKA_LOG4J_OPTS=-Dlog4j2.configurationFile=/opt/kafka/config/log4j2.yaml -e LOG_DIR=/tmp -p "127.0.0.1:$port:9094" -v "$work/$name:/fixture:ro" --entrypoint /bin/bash apache/kafka:4.0.2 -c "/opt/kafka/bin/kafka-storage.sh format -t $id -c /fixture/server.properties && exec /opt/kafka/bin/kafka-server-start.sh /fixture/server.properties" >/dev/null
   timeout 120 bash -c 'until docker exec "$1" /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:9092 --list; do sleep 2; done' _ "$prefix-$name"
 done
 kafka() {
@@ -162,3 +164,12 @@ rotation_test renewed
 kafka source consumer-groups --describe --group auth-replication-rotation | awk '$2 == "auth.input" && $3 == 0 && $4 == 2 { found=1 } END { exit !found }'
 kafka target get-offsets --topic auth.output.rotation --time -1 | grep -Fx 'auth.output.rotation:0:2'
 echo 'ROTATION_VERIFIED: fresh credentials and resumed checkpoint'
+
+result=0
+timeout 90 cargo test --locked -p mirrorjam-kafka --test auth_replication -- --ignored --nocapture advertised_endpoint_rejected >"$work/endpoint.log" 2>&1 || result=$?
+if grep -Fq -e "$password" -e "$wrong_password" -e "$rotated_password" -e "$storepass" "$work/endpoint.log"; then
+  echo 'Credential canary found in endpoint output' >&2
+  exit 1
+fi
+cat "$work/endpoint.log"
+test "$result" -eq 0

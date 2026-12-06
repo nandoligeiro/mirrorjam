@@ -107,3 +107,39 @@ fn rejects_secure_policy_fields_in_legacy_version() {
         Some(ConfigError::InvalidCluster)
     );
 }
+
+#[test]
+fn endpoint_policy_requires_bootstrap_membership_and_unique_entries() {
+    let input = SECURE.replace(
+        "allowedEndpoints: [\"source.example.invalid:9093\"]",
+        "allowedEndpoints: [source.example.invalid:9093]",
+    );
+    let config = parse(input.as_bytes()).unwrap();
+    let policies = config.secure_connections().unwrap();
+    assert_eq!(
+        policies[0].allowed_endpoints.unwrap(),
+        &["source.example.invalid:9093"]
+    );
+    for endpoints in [
+        "[]",
+        "[other.example.invalid:9093]",
+        "[source.example.invalid:9093, '*:9093']",
+    ] {
+        let invalid = input.replace(
+            "allowedEndpoints: [source.example.invalid:9093]",
+            &format!("allowedEndpoints: {endpoints}"),
+        );
+        assert_eq!(
+            parse(invalid.as_bytes()).err(),
+            Some(ConfigError::InvalidCluster)
+        );
+    }
+    let duplicate = input.replace(
+        "allowedEndpoints: [source.example.invalid:9093]",
+        "allowedEndpoints: [source.example.invalid:9093, SOURCE.example.invalid:9093]",
+    );
+    assert_eq!(
+        parse(duplicate.as_bytes()).err(),
+        Some(ConfigError::Duplicate)
+    );
+}
