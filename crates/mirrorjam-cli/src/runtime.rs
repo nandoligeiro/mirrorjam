@@ -1,8 +1,10 @@
 use mirrorjam_config::ValidatedConfig;
 use mirrorjam_core::Partition;
+use mirrorjam_engine::lifecycle::{Event, Lifecycle};
 use mirrorjam_engine::{Engine, Step};
-use mirrorjam_kafka::{KafkaSink, assigned_source, resolve_start};
+use mirrorjam_kafka::{KafkaCheckpoint, KafkaSink, KafkaSource, assigned_source, resolve_start};
 use mirrorjam_observability::{Management, Phase, Telemetry};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 pub fn run(config: &ValidatedConfig, count: u32, port: Option<u16>) -> Result<(), String> {
@@ -38,6 +40,27 @@ fn replicate(
     count: u32,
     telemetry: &Telemetry,
 ) -> Result<(), String> {
+    let mut engine = initialize(flow)?;
+    telemetry.set_phase(Phase::Running);
+    eprintln!("event=runtime_ready");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut completed = 0;
+    while completed < count && Instant::now() < deadline {
+        let result = engine.step();
+        telemetry.observe(&result);
+        if let Step::Committed { .. } = result.map_err(|error| error.to_string())? {
+            completed += 1;
+        }
+    }
+    if completed != count {
+        return Err("Record limit not reached before deadline.".into());
+    }
+    Ok(())
+}
+
+fn initialize(
+    flow: &mirrorjam_config::LocalFlow<'_>,
+) -> Result<Engine<KafkaSource, KafkaSink, KafkaCheckpoint>, String> {
     let partition = Partition::new(0).map_err(|_| "Invalid partition.")?;
     let start = resolve_start(
         &flow.source_brokers,
@@ -59,20 +82,46 @@ fn replicate(
         .map_err(|_| "Cannot initialize target.")?;
     sink.verify_single_partition()
         .map_err(|_| "Target must have exactly one partition.")?;
-    let mut engine = Engine::new(source, sink, checkpoint, partition, start);
-    telemetry.set_phase(Phase::Running);
-    eprintln!("event=runtime_ready");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let mut completed = 0;
-    while completed < count && Instant::now() < deadline {
-        let result = engine.step();
-        telemetry.observe(&result);
-        if let Step::Committed { .. } = result.map_err(|error| error.to_string())? {
-            completed += 1;
+    Ok(Engine::new(source, sink, checkpoint, partition, start))
+}
+
+pub fn continuous(config: &ValidatedConfig, stop: &Receiver<()>) -> Result<(), String> {
+    let flow = config.experimental_local_flow()?;
+    let telemetry = Telemetry::default();
+    let mut phase = Lifecycle::Starting;
+    let mut engine = initialize(&flow)?;
+    if !stop_requested(stop) {
+        phase = phase
+            .transition(Event::Ready)
+            .map_err(|_| "Invalid lifecycle transition.")?;
+        telemetry.set_phase(Phase::Running);
+        eprintln!("event=runtime_ready");
+        while !stop_requested(stop) {
+            let result = engine.step();
+            telemetry.observe(&result);
+            if let Err(error) = result {
+                telemetry.set_phase(Phase::Failed);
+                eprintln!("event=runtime_failed");
+                return Err(error.to_string());
+            }
         }
     }
-    if completed != count {
-        return Err("Record limit not reached before deadline.".into());
-    }
+    phase = phase
+        .transition(Event::StopRequested)
+        .map_err(|_| "Invalid lifecycle transition.")?;
+    telemetry.set_phase(Phase::Draining);
+    eprintln!("event=runtime_draining");
+    drop(engine);
+    let stopped = phase
+        .transition(Event::Drained)
+        .map_err(|_| "Invalid lifecycle transition.")?;
+    debug_assert_eq!(stopped, Lifecycle::Stopped);
+    telemetry.set_phase(Phase::Completed);
+    eprintln!("event=runtime_stopped");
+    eprintln!("event=runtime_metrics\n{}", telemetry.metrics());
     Ok(())
+}
+
+fn stop_requested(stop: &Receiver<()>) -> bool {
+    !matches!(stop.try_recv(), Err(TryRecvError::Empty))
 }

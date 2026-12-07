@@ -17,6 +17,7 @@ pub enum Phase {
     #[default]
     Starting,
     Running,
+    Draining,
     Completed,
     Failed,
 }

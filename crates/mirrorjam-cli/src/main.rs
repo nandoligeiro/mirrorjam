@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::Read;
 use std::process::ExitCode;
 
-const HELP: &str = "MirrorJam (experimental)\nUsage: mirrorjam [help|version|validate <file>|doctor --config FILE]\nLocal experimental run: mirrorjam run --config FILE --experimental-local --max-records N [--management-port PORT]";
+const HELP: &str = "MirrorJam (experimental)\nUsage: mirrorjam [help|version|validate <file>|doctor --config FILE]\nLocal experimental run: mirrorjam run --config FILE --experimental-local --max-records N [--management-port PORT]\nContinuous local experiment: mirrorjam run --config FILE --experimental-local --continuous (stop on stdin input or EOF)";
 
 fn load(path: &OsString) -> Result<ValidatedConfig, String> {
     let Ok(file) = File::open(path) else {
@@ -55,6 +55,29 @@ fn execute(args: &[OsString]) -> (ExitCode, String) {
                     ExitCode::SUCCESS,
                     "Local diagnostic passed: source checkpoint range and target metadata. No writes or group assignment; write authorization and ownership not verified.".into(),
                 ),
+                Err(error) => (ExitCode::from(2), error),
+            }
+        }
+        [command, flag, path, local, mode]
+            if command == "run"
+                && flag == "--config"
+                && local == "--experimental-local"
+                && mode == "--continuous" =>
+        {
+            match load(path).and_then(|config| {
+                config.experimental_local_flow()?;
+                let (send, receive) = std::sync::mpsc::sync_channel(1);
+                std::thread::Builder::new()
+                    .name("mirrorjam-stdin-stop".into())
+                    .spawn(move || {
+                        let mut byte = [0_u8; 1];
+                        let _ = std::io::stdin().read(&mut byte);
+                        let _ = send.send(());
+                    })
+                    .map_err(|_| "Cannot initialize stop control.")?;
+                runtime::continuous(&config, &receive)
+            }) {
+                Ok(()) => (ExitCode::SUCCESS, "Local runtime stopped.".into()),
                 Err(error) => (ExitCode::from(2), error),
             }
         }
