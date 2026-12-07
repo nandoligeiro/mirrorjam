@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{SocketAddr, ToSocketAddrs};
 
 /// Administrator-provided exact DNS answer sets, keyed by endpoint.
+#[derive(Clone)]
 pub struct DnsPins {
     endpoints: BTreeMap<String, BTreeSet<SocketAddr>>,
 }
@@ -15,9 +16,10 @@ impl DnsPins {
         }
         let mut endpoints = BTreeMap::new();
         for (endpoint, addresses) in entries {
-            let (_, port) = endpoint.rsplit_once(':').ok_or(PortError::Rejected)?;
+            let (host, port) = endpoint.rsplit_once(':').ok_or(PortError::Rejected)?;
             let port = port.parse::<u16>().map_err(|_| PortError::Rejected)?;
-            if port == 0
+            if host.is_empty()
+                || port == 0
                 || addresses.is_empty()
                 || addresses.len() > 256
                 || addresses.iter().any(|address| address.port() != port)
@@ -47,8 +49,7 @@ impl DnsPins {
     ) -> Result<(), PortError> {
         for (endpoint, expected) in &self.endpoints {
             let answers = resolve(endpoint)?;
-            if answers.len() > 256
-                || answers.into_iter().collect::<BTreeSet<_>>() != *expected
+            if answers.len() > 256 || answers.into_iter().collect::<BTreeSet<_>>() != *expected
             {
                 return Err(PortError::Rejected);
             }
@@ -92,5 +93,46 @@ mod tests {
         let pins = DnsPins::new(vec![("[::1]:9093".into(), vec![address])]).unwrap();
         assert!(pins.verify().is_ok());
         assert!(DnsPins::new(vec![("[::1]:9094".into(), vec![address])]).is_err());
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SessionTrust {
+    rejected: bool,
+}
+
+impl SessionTrust {
+    pub(crate) fn check(
+        &mut self,
+        verify: impl FnOnce() -> Result<(), PortError>,
+    ) -> Result<(), PortError> {
+        if self.rejected {
+            return Err(PortError::Rejected);
+        }
+        let result = verify();
+        if result.is_err() {
+            self.rejected = true;
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    #[test]
+    fn failure_is_sticky_even_when_policy_recovers() {
+        let mut session = SessionTrust::default();
+        assert!(session.check(|| Ok(())).is_ok());
+        assert_eq!(
+            session.check(|| Err(PortError::Unavailable)),
+            Err(PortError::Unavailable)
+        );
+        assert_eq!(
+            session.check(|| panic!("rejected session must not revalidate")),
+            Err(PortError::Rejected)
+        );
+        assert!(SessionTrust::default().check(|| Ok(())).is_ok());
     }
 }
