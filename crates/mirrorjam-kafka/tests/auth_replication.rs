@@ -221,6 +221,14 @@ fn native_egress_delivery() {
         },
     )
     .with_allowed_endpoints(&allowed);
+    let pins = mirrorjam_kafka::DnsPins::new(
+        allowed
+            .iter()
+            .map(|endpoint| (endpoint.clone(), vec![endpoint.parse().unwrap()]))
+            .collect(),
+    )
+    .unwrap();
+    let client = client.with_dns_pins(&pins);
     let record = Record {
         partition: Partition::new(0).unwrap(),
         offset: RecordOffset::new(0).unwrap(),
@@ -229,6 +237,28 @@ fn native_egress_delivery() {
         headers: Vec::new(),
         timestamp_ms: None,
     };
+    if phase == "live" {
+        let work = std::path::PathBuf::from(std::env::var("MIRRORJAM_EGRESS_WORK").unwrap());
+        let mut sink = KafkaSink::secure(&client, "auth.output.egress").unwrap();
+        sink.revalidate().unwrap();
+        sink.deliver(&record).unwrap();
+        std::fs::write(work.join("live.ready"), "").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !work.join("live.deny").exists() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(sink.deliver(&record).is_err());
+        std::fs::write(work.join("live.failed"), "").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !work.join("live.restore").exists() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        sink.revalidate().unwrap();
+        sink.deliver(&record).unwrap();
+        return;
+    }
     let result =
         KafkaSink::secure(&client, "auth.output.egress").and_then(|mut sink| sink.deliver(&record));
     match phase.as_str() {
