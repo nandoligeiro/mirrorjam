@@ -51,6 +51,7 @@ run_phase() {
     MIRRORJAM_AUTH_CA="$MIRRORJAM_AUTH_CA" \
     MIRRORJAM_AUTH_ROTATION_USER_FILE="$MIRRORJAM_AUTH_ROTATION_USER_FILE" \
     MIRRORJAM_AUTH_ROTATION_PASSWORD_FILE="$MIRRORJAM_AUTH_ROTATION_PASSWORD_FILE" \
+    MIRRORJAM_EGRESS_WORK="$work" \
     MIRRORJAM_EGRESS_PHASE="$phase" \
     timeout 100 "$binary" --ignored --exact native_egress_delivery >"$work/client.log" 2>&1 || result=$?
   if grep -Fq -f "$MIRRORJAM_AUTH_ROTATION_PASSWORD_FILE" "$work/client.log"; then
@@ -63,6 +64,7 @@ run_phase() {
 run_phase allowed
 test -s "$work/accepted-49094"
 before=$(wc -l <"$work/accepted-49094")
+deny_egress() {
 sudo ip netns exec "$ns" nft -f - <<'NFT'
 table inet mirrorjam_native_fixture {
   chain output {
@@ -74,6 +76,8 @@ table inet mirrorjam_native_fixture {
   }
 }
 NFT
+}
+deny_egress
 run_phase denied
 test "$(wc -l <"$work/accepted-49094")" -eq "$before"
 sudo ip netns exec "$ns" nft list chain inet mirrorjam_native_fixture output | grep -E 'tcp dport 49094 counter packets [1-9][0-9]* bytes [0-9]+ drop'
@@ -81,3 +85,24 @@ sudo ip netns exec "$ns" nft delete table inet mirrorjam_native_fixture
 run_phase restored
 test "$(wc -l <"$work/accepted-49094")" -gt "$before"
 echo 'NATIVE_EGRESS_VERIFIED: native delivery, denied advertised port and fresh-client recovery'
+
+# Block established native traffic, then recover using the same producer.
+run_phase live &
+live_pid=$!
+wait_marker() {
+  for _ in $(seq 1 300); do
+    [[ -f "$work/$1" ]] && return 0
+    kill -0 "$live_pid" 2>/dev/null || return 1
+    sleep 0.1
+  done
+  return 1
+}
+wait_marker live.ready
+deny_egress
+touch "$work/live.deny"
+wait_marker live.failed
+sudo ip netns exec "$ns" nft list chain inet mirrorjam_native_fixture output | grep -E 'tcp dport 49094 counter packets [1-9][0-9]* bytes [0-9]+ drop'
+sudo ip netns exec "$ns" nft delete table inet mirrorjam_native_fixture
+touch "$work/live.restore"
+wait "$live_pid"
+echo 'LIVE_EGRESS_VERIFIED: established native delivery denied and same producer recovered'
