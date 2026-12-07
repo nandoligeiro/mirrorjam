@@ -83,6 +83,8 @@ jobs:
           test "$actual" = "$(printf 'first\nsecond')"
       - name: Supervisor deadline escalation
         run: timeout 30 python3 scripts/supervisor-integration.py
+      - name: Native Rust deadline escalation
+        run: timeout 240 python3 scripts/native-deadline-integration.py
       - name: Continuous local runtime and controlled restart
         run: timeout 600 python3 scripts/continuous-integration.py
       - name: Broker diagnostics
