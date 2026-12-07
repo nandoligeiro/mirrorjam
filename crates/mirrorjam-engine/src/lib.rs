@@ -1,5 +1,7 @@
 //! Sequential replication orchestration without broker or runtime dependencies.
 
+pub mod lifecycle;
+
 use mirrorjam_core::{Partition, RecordOffset};
 use std::fmt;
 

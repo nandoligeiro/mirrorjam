@@ -123,3 +123,51 @@ fn replicates_binary_empty_and_tombstone_records_and_resumes() {
         .unwrap();
     assert_eq!(high, 3);
 }
+
+#[test]
+#[ignore = "requires disposable local Kafka brokers"]
+fn supervised_idle_poll_stops_cooperatively() {
+    use std::sync::mpsc;
+    use std::thread;
+
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let partition = Partition::new(0).unwrap();
+        let start = mirrorjam_kafka::resolve_start(
+            SOURCE,
+            "mirrorjam-idle-poll",
+            "mirrorjam.idle",
+            partition,
+            true,
+        )
+        .unwrap();
+        let (mut source, checkpoint) = assigned_source(
+            SOURCE,
+            "mirrorjam-idle-poll",
+            "mirrorjam.idle",
+            partition,
+            start,
+        )
+        .unwrap();
+        assert!(source.next_record().unwrap().is_none());
+        ready_tx.send(()).unwrap();
+        loop {
+            match stop_rx.try_recv() {
+                Ok(()) | Err(mpsc::TryRecvError::Disconnected) => break,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            assert!(source.next_record().unwrap().is_none());
+        }
+        drop(source);
+        drop(checkpoint);
+        done_tx.send(()).unwrap();
+    });
+    ready_rx.recv_timeout(Duration::from_secs(45)).unwrap();
+    let started = Instant::now();
+    stop_tx.send(()).unwrap();
+    done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    worker.join().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(5));
+}

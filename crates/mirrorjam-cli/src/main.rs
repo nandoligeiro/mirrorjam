@@ -1,3 +1,4 @@
+mod doctor;
 mod runtime;
 
 use mirrorjam_config::{MAX_CONFIG_BYTES, ValidatedConfig, parse};
@@ -6,7 +7,7 @@ use std::fs::File;
 use std::io::Read;
 use std::process::ExitCode;
 
-const HELP: &str = "MirrorJam (experimental)\nUsage: mirrorjam [help|version|validate <file>]\nLocal experimental run: mirrorjam run --config FILE --experimental-local --max-records N [--management-port PORT]";
+const HELP: &str = "MirrorJam (experimental)\nUsage: mirrorjam [help|version|validate <file>|doctor --config FILE]\nLocal experimental run: mirrorjam run --config FILE --experimental-local --max-records N [--management-port PORT]";
 
 fn load(path: &OsString) -> Result<ValidatedConfig, String> {
     let Ok(file) = File::open(path) else {
@@ -48,6 +49,15 @@ fn execute(args: &[OsString]) -> (ExitCode, String) {
             format!("mirrorjam {} (experimental)", env!("CARGO_PKG_VERSION")),
         ),
         [arg, path] if arg == "validate" => validate(path),
+        [command, flag, path] if command == "doctor" && flag == "--config" => {
+            match load(path).and_then(|config| doctor::inspect(&config)) {
+                Ok(()) => (
+                    ExitCode::SUCCESS,
+                    "Local diagnostic passed: source checkpoint range and target metadata. No writes or group assignment; write authorization and ownership not verified.".into(),
+                ),
+                Err(error) => (ExitCode::from(2), error),
+            }
+        }
         [command, flag, path, local, limit, count]
             if command == "run"
                 && flag == "--config"
