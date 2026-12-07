@@ -175,4 +175,4 @@ cat "$work/endpoint.log"
 test "$result" -eq 0
 
 bash scripts/native-egress-fixture.sh
-kafka target get-offsets --topic auth.output.egress --time -1 | grep -Fx 'auth.output.egress:0:2'
+kafka target get-offsets --topic auth.output.egress --time -1 | grep -Fx 'auth.output.egress:0:4'
