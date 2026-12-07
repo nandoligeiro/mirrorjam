@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Native signal during a target outage; independent durable checkpoint oracle."""
+import os
 import signal
 import subprocess
 import tempfile
@@ -47,7 +48,8 @@ with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / "outage.log"
     with path.open("w") as log:
         worker = subprocess.Popen(CLI + ["--continuous", "--signals"],
-                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                  env={**os.environ, "MIRRORJAM_EXPERIMENTAL_DELIVERY_EVENTS": "1"})
         paused = False
         try:
             wait_ready(worker, path)
