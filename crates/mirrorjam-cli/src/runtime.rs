@@ -2,7 +2,7 @@ use mirrorjam_config::ValidatedConfig;
 use mirrorjam_core::Partition;
 use mirrorjam_engine::lifecycle::{Event, Lifecycle};
 use mirrorjam_engine::{Engine, Step};
-use mirrorjam_kafka::{KafkaSink, assigned_source, resolve_start};
+use mirrorjam_kafka::{KafkaCheckpoint, KafkaSink, KafkaSource, assigned_source, resolve_start};
 use mirrorjam_observability::{Management, Phase, Telemetry};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -60,7 +60,7 @@ fn replicate(
 
 fn initialize(
     flow: &mirrorjam_config::LocalFlow<'_>,
-) -> Result<Engine<mirrorjam_kafka::KafkaSource, KafkaSink, mirrorjam_kafka::KafkaCheckpoint>, String> {
+) -> Result<Engine<KafkaSource, KafkaSink, KafkaCheckpoint>, String> {
     let partition = Partition::new(0).map_err(|_| "Invalid partition.")?;
     let start = resolve_start(
         &flow.source_brokers,
@@ -118,6 +118,7 @@ pub fn continuous(config: &ValidatedConfig, stop: &Receiver<()>) -> Result<(), S
     debug_assert_eq!(stopped, Lifecycle::Stopped);
     telemetry.set_phase(Phase::Completed);
     eprintln!("event=runtime_stopped");
+    eprintln!("event=runtime_metrics\n{}", telemetry.metrics());
     Ok(())
 }
 
