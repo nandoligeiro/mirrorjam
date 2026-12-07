@@ -45,7 +45,12 @@ mod tests {
         assert_eq!(draining.transition(Event::StopRequested), Ok(draining));
         let stopped = draining.transition(Event::Drained).unwrap();
         assert_eq!(stopped, Lifecycle::Stopped);
-        for event in [Event::Ready, Event::StopRequested, Event::Drained, Event::Failure] {
+        for event in [
+            Event::Ready,
+            Event::StopRequested,
+            Event::Drained,
+            Event::Failure,
+        ] {
             assert_eq!(stopped.transition(event), Err(InvalidTransition));
         }
     }
