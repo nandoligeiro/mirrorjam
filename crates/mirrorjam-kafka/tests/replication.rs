@@ -143,9 +143,14 @@ fn supervised_idle_poll_stops_cooperatively() {
             true,
         )
         .unwrap();
-        let (mut source, checkpoint) =
-            assigned_source(SOURCE, "mirrorjam-idle-poll", "mirrorjam.idle", partition, start)
-                .unwrap();
+        let (mut source, checkpoint) = assigned_source(
+            SOURCE,
+            "mirrorjam-idle-poll",
+            "mirrorjam.idle",
+            partition,
+            start,
+        )
+        .unwrap();
         assert!(source.next_record().unwrap().is_none());
         ready_tx.send(()).unwrap();
         loop {
