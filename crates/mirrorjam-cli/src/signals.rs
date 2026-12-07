@@ -10,6 +10,10 @@ pub struct Supervisor {
 
 impl Supervisor {
     pub fn start() -> Result<Self, String> {
+        Self::with_grace(std::time::Duration::from_secs(20))
+    }
+
+    fn with_grace(grace: std::time::Duration) -> Result<Self, String> {
         let (stop_tx, stop) = sync_channel(1);
         let (ready_tx, ready) = sync_channel(1);
         let (finished, mut done) = tokio::sync::oneshot::channel();
@@ -43,7 +47,7 @@ impl Supervisor {
                     let _ = stop_tx.try_send(());
                     tokio::select! {
                         _ = &mut done => {},
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(20)) => {
+                        _ = tokio::time::sleep(grace) => {
                             // No successful shutdown claim: the durable checkpoint
                             // is the sole recovery boundary after forced exit.
                             std::process::exit(124);
@@ -82,6 +86,15 @@ impl Drop for Supervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "subprocess fixture; sends real Unix signals"]
+    fn deadline_child() {
+        let _supervisor = Supervisor::with_grace(std::time::Duration::from_millis(500)).unwrap();
+        println!("NATIVE_DEADLINE_READY");
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        panic!("shutdown deadline failed");
+    }
 
     #[test]
     fn supervisor_registers_and_disarms_without_signal() {
