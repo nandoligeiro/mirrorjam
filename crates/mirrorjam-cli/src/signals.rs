@@ -1,0 +1,80 @@
+//! Unix signal supervision for the experimental continuous runtime.
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::thread::JoinHandle;
+
+pub struct Supervisor {
+    stop: Receiver<()>,
+    finished: Option<tokio::sync::oneshot::Sender<()>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Supervisor {
+    pub fn start() -> Result<Self, String> {
+        let (stop_tx, stop) = sync_channel(1);
+        let (ready_tx, ready) = sync_channel(1);
+        let (finished, mut done) = tokio::sync::oneshot::channel();
+        let worker = std::thread::Builder::new()
+            .name("mirrorjam-signals".into())
+            .spawn(move || {
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    let _ = ready_tx.send(false);
+                    return;
+                };
+                runtime.block_on(async move {
+                    use tokio::signal::unix::{SignalKind, signal};
+                    let (Ok(mut term), Ok(mut interrupt)) = (
+                        signal(SignalKind::terminate()),
+                        signal(SignalKind::interrupt()),
+                    ) else {
+                        let _ = ready_tx.send(false);
+                        return;
+                    };
+                    if ready_tx.send(true).is_err() {
+                        return;
+                    }
+                    tokio::select! {
+                        _ = &mut done => return,
+                        _ = term.recv() => {},
+                        _ = interrupt.recv() => {},
+                    }
+                    let _ = stop_tx.try_send(());
+                    tokio::select! {
+                        _ = &mut done => {},
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(20)) => {
+                            // No successful shutdown claim: the durable checkpoint
+                            // is the sole recovery boundary after forced exit.
+                            std::process::exit(124);
+                        }
+                    }
+                });
+            })
+            .map_err(|_| "Cannot start signal supervisor.")?;
+        if ready.recv() != Ok(true) {
+            let _ = worker.join();
+            return Err("Cannot register Unix signal handlers.".into());
+        }
+        Ok(Self {
+            stop,
+            finished: Some(finished),
+            worker: Some(worker),
+        })
+    }
+
+    pub fn receiver(&self) -> &Receiver<()> {
+        &self.stop
+    }
+}
+
+impl Drop for Supervisor {
+    fn drop(&mut self) {
+        if let Some(finished) = self.finished.take() {
+            let _ = finished.send(());
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
