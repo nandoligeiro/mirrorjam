@@ -361,3 +361,24 @@ impl CheckpointStore for KafkaCheckpoint {
         Ok(())
     }
 }
+
+/** Metadata-only check for the restricted local diagnostic. No group join,
+ * assignment, producer, offset mutation, or topic creation. */
+pub fn inspect_local_target(brokers: &str, topic: &str) -> Result<(), PortError> {
+    let consumer: BaseConsumer = consumer_config(brokers, "mirrorjam-doctor")
+        .create()
+        .map_err(|_| PortError::Rejected)?;
+    let metadata = consumer
+        .fetch_metadata(Some(topic), Duration::from_secs(15))
+        .map_err(|_| PortError::Unavailable)?;
+    if metadata.topics().iter().any(|entry| {
+        entry.name() == topic
+            && entry.error().is_none()
+            && entry.partitions().len() == 1
+            && entry.partitions()[0].id() == 0
+    }) {
+        Ok(())
+    } else {
+        Err(PortError::Rejected)
+    }
+}
