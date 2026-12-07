@@ -40,6 +40,7 @@ pub struct KafkaSink {
     runtime: Runtime,
     topic: String,
     trust: trust::SessionTrust,
+    bound_trust: Option<authentication::BoundTrust>,
 }
 
 /// TLS-only connection for the isolated integration slice.
@@ -256,9 +257,13 @@ impl RecordSource for KafkaSource {
 impl KafkaSink {
     /// Explicit live metadata and DNS boundary. Does not constrain native sockets.
     /// Any failed check permanently rejects this sink.
-    pub fn revalidate(&mut self, connection: &SecureClient<'_>) -> Result<(), PortError> {
-        self.trust
-            .check(|| connection.verify(self.producer.client()))
+    pub fn revalidate(&mut self) -> Result<(), PortError> {
+        self.trust.check(|| {
+            self.bound_trust
+                .as_ref()
+                .ok_or(PortError::Rejected)?
+                .verify(self.producer.client())
+        })
     }
 
     pub fn verify_single_partition(&self) -> Result<(), PortError> {
@@ -325,6 +330,7 @@ impl KafkaSink {
             runtime,
             topic: topic.into(),
             trust: trust::SessionTrust::default(),
+            bound_trust: tls.map(SecureClient::bound_trust),
         })
     }
 }
