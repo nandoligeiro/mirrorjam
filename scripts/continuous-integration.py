@@ -42,18 +42,20 @@ def wait_until(predicate, process, seconds=60):
     raise AssertionError("continuous fixture deadline exceeded")
 
 
-def session(directory, label, expected, stop_signal=None):
+def session(directory, label, expected, stop_signal=None, native=False):
     with (directory / f"{label}.log").open("w+") as log:
         command = [
             "target/debug/mirrorjam", "run", "--config",
             "examples/local-experimental.yaml", "--experimental-local", "--continuous",
         ]
-        if stop_signal is not None:
+        if native:
+            command.append("--signals")
+        elif stop_signal is not None:
             command = [sys.executable, "scripts/supervise-local.py", "--config",
                        "examples/local-experimental.yaml"]
         process = subprocess.Popen(
             command,
-            stdin=subprocess.PIPE, stdout=log, stderr=log,
+            stdin=subprocess.DEVNULL if native else subprocess.PIPE, stdout=log, stderr=log,
         )
         try:
             wait_until(lambda: "event=runtime_ready" in Path(log.name).read_text(), process)
@@ -61,8 +63,8 @@ def session(directory, label, expected, stop_signal=None):
                   "--producer-property", "acks=all", data=label + "\n")
             wait_until(lambda: checkpoint() == expected, process)
             assert watermark() == f"mirrorjam.cli.output:0:{expected}"
-            assert process.stdin is not None
             if stop_signal is None:
+                assert process.stdin is not None
                 process.stdin.write(b"\n")
                 process.stdin.flush()
             else:
@@ -76,7 +78,10 @@ def session(directory, label, expected, stop_signal=None):
             assert watermark() == f"mirrorjam.cli.output:0:{expected}"
         finally:
             if process.poll() is None:
-                if stop_signal is not None:
+                if native:
+                    process.kill()
+                    process.wait(timeout=10)
+                elif stop_signal is not None:
                     process.terminate()
                     process.wait(timeout=30)
                 else:
@@ -95,7 +100,9 @@ with tempfile.TemporaryDirectory() as temporary:
     session(directory, "continuous-second", 4)
     session(directory, "sigterm", 5, signal.SIGTERM)
     session(directory, "sigint", 6, signal.SIGINT)
+    session(directory, "native-term", 7, signal.SIGTERM, native=True)
+    session(directory, "native-int", 8, signal.SIGINT, native=True)
 actual = kafka(29092, "console-consumer", "--topic", "mirrorjam.cli.output",
-               "--from-beginning", "--max-messages", "6", "--timeout-ms", "20000")
-assert actual.splitlines() == ["first", "second", "continuous-first", "continuous-second", "sigterm", "sigint"]
+               "--from-beginning", "--max-messages", "8", "--timeout-ms", "20000")
+assert actual.splitlines() == ["first", "second", "continuous-first", "continuous-second", "sigterm", "sigint", "native-term", "native-int"]
 print("CONTINUOUS_VERIFIED: cooperative stop, durable restart, exact payload sequence")

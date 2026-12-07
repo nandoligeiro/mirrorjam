@@ -10,7 +10,7 @@ permissions:
 jobs:
   replication:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -83,8 +83,12 @@ jobs:
           test "$actual" = "$(printf 'first\nsecond')"
       - name: Supervisor deadline escalation
         run: timeout 30 python3 scripts/supervisor-integration.py
+      - name: Native Rust deadline escalation
+        run: timeout 240 python3 scripts/native-deadline-integration.py
       - name: Continuous local runtime and controlled restart
         run: timeout 600 python3 scripts/continuous-integration.py
+      - name: Native signal during target outage and restart
+        run: timeout 300 python3 scripts/native-outage-integration.py
       - name: Broker diagnostics
         if: failure()
         run: docker compose -f spikes/kafka-client/compose.yaml logs --tail=100

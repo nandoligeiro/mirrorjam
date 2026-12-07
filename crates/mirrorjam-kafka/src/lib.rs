@@ -338,6 +338,9 @@ impl RecordSink for KafkaSink {
         if let Some(timestamp) = record.timestamp_ms {
             outgoing = outgoing.timestamp(timestamp);
         }
+        if std::env::var_os("MIRRORJAM_EXPERIMENTAL_DELIVERY_EVENTS").is_some() {
+            eprintln!("event=delivery_started");
+        }
         self.runtime
             .block_on(self.producer.send(outgoing, Duration::from_secs(5)))
             .map_err(|_| PortError::Ambiguous)?;

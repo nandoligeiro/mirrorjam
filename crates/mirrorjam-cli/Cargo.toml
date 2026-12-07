@@ -16,5 +16,8 @@ mirrorjam-engine = { path = "../mirrorjam-engine" }
 mirrorjam-kafka = { path = "../mirrorjam-kafka" }
 mirrorjam-observability = { path = "../mirrorjam-observability" }
 
+[target.'cfg(unix)'.dependencies]
+tokio = { version = "1", features = ["rt", "time", "signal", "sync", "macros"] }
+
 [lints]
 workspace = true
