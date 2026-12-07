@@ -78,3 +78,18 @@ impl Drop for Supervisor {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supervisor_registers_and_disarms_without_signal() {
+        let supervisor = Supervisor::start().unwrap();
+        assert_eq!(
+            supervisor.receiver().try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        );
+        drop(supervisor);
+    }
+}
