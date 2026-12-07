@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise actual continuous CLI stop and restart against disposable brokers."""
+import signal
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -40,13 +42,17 @@ def wait_until(predicate, process, seconds=60):
     raise AssertionError("continuous fixture deadline exceeded")
 
 
-def session(directory, label, expected):
+def session(directory, label, expected, stop_signal=None):
     with (directory / f"{label}.log").open("w+") as log:
+        command = [
+            "target/debug/mirrorjam", "run", "--config",
+            "examples/local-experimental.yaml", "--experimental-local", "--continuous",
+        ]
+        if stop_signal is not None:
+            command = [sys.executable, "scripts/supervise-local.py", "--config",
+                       "examples/local-experimental.yaml"]
         process = subprocess.Popen(
-            [
-                "target/debug/mirrorjam", "run", "--config",
-                "examples/local-experimental.yaml", "--experimental-local", "--continuous",
-            ],
+            command,
             stdin=subprocess.PIPE, stdout=log, stderr=log,
         )
         try:
@@ -56,9 +62,12 @@ def session(directory, label, expected):
             wait_until(lambda: checkpoint() == expected, process)
             assert watermark() == f"mirrorjam.cli.output:0:{expected}"
             assert process.stdin is not None
-            process.stdin.write(b"\n")
-            process.stdin.flush()
-            assert process.wait(timeout=15) == 0
+            if stop_signal is None:
+                process.stdin.write(b"\n")
+                process.stdin.flush()
+            else:
+                process.send_signal(stop_signal)
+            assert process.wait(timeout=30) == 0
             output = Path(log.name).read_text()
             assert "event=runtime_draining" in output
             assert "event=runtime_stopped" in output
@@ -67,8 +76,12 @@ def session(directory, label, expected):
             assert watermark() == f"mirrorjam.cli.output:0:{expected}"
         finally:
             if process.poll() is None:
-                process.kill()
-                process.wait(timeout=10)
+                if stop_signal is not None:
+                    process.terminate()
+                    process.wait(timeout=30)
+                else:
+                    process.kill()
+                    process.wait(timeout=10)
             if process.stdin is not None:
                 process.stdin.close()
             print(Path(log.name).read_text())
@@ -80,7 +93,9 @@ with tempfile.TemporaryDirectory() as temporary:
     directory = Path(temporary)
     session(directory, "continuous-first", 3)
     session(directory, "continuous-second", 4)
+    session(directory, "sigterm", 5, signal.SIGTERM)
+    session(directory, "sigint", 6, signal.SIGINT)
 actual = kafka(29092, "console-consumer", "--topic", "mirrorjam.cli.output",
-               "--from-beginning", "--max-messages", "4", "--timeout-ms", "20000")
-assert actual.splitlines() == ["first", "second", "continuous-first", "continuous-second"]
+               "--from-beginning", "--max-messages", "6", "--timeout-ms", "20000")
+assert actual.splitlines() == ["first", "second", "continuous-first", "continuous-second", "sigterm", "sigint"]
 print("CONTINUOUS_VERIFIED: cooperative stop, durable restart, exact payload sequence")
