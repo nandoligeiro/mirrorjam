@@ -93,7 +93,7 @@ kafka() {
 kafka source topics --create --topic auth.input --partitions 1 --replication-factor 1
 kafka source acls --add --allow-principal User:CN=mirrorjam-client --operation Read --topic auth.input
 kafka source acls --add --allow-principal User:CN=mirrorjam-client --operation Read --group auth-replication- --resource-pattern-type prefixed
-for topic in auth.output.0 auth.output.1 auth.output.2 auth.output.rotation auth.denied; do
+for topic in auth.output.0 auth.output.1 auth.output.2 auth.output.rotation auth.output.egress auth.denied; do
   kafka target topics --create --topic "$topic" --partitions 1 --replication-factor 1
 done
 for mechanism in SCRAM-SHA-256 SCRAM-SHA-512; do
@@ -173,3 +173,6 @@ if grep -Fq -e "$password" -e "$wrong_password" -e "$rotated_password" -e "$stor
 fi
 cat "$work/endpoint.log"
 test "$result" -eq 0
+
+bash scripts/native-egress-fixture.sh
+kafka target get-offsets --topic auth.output.egress --time -1 | grep -Fx 'auth.output.egress:0:2'

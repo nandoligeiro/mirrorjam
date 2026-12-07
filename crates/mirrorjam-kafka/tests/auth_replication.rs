@@ -196,3 +196,44 @@ fn advertised_endpoint_rejected() {
         Err(mirrorjam_engine::PortError::Rejected)
     ));
 }
+
+#[test]
+#[ignore = "requires isolated native Kafka egress fixture"]
+fn native_egress_delivery() {
+    use mirrorjam_core::RecordOffset;
+    use mirrorjam_engine::{Record, RecordSink};
+
+    let ca = std::env::var("MIRRORJAM_AUTH_CA").unwrap();
+    let username_file = std::env::var("MIRRORJAM_AUTH_ROTATION_USER_FILE").unwrap();
+    let password_file = std::env::var("MIRRORJAM_AUTH_ROTATION_PASSWORD_FILE").unwrap();
+    let phase = std::env::var("MIRRORJAM_EGRESS_PHASE").unwrap();
+    let allowed = vec!["127.0.0.1:49095".into(), "127.0.0.1:49094".into()];
+    let client = SecureClient::new(
+        TlsConnection {
+            brokers: "127.0.0.1:49095",
+            ca_file: &ca,
+            expected_cluster_id: TARGET_ID,
+        },
+        Authentication::SaslFiles {
+            mechanism: SaslMechanism::ScramSha512,
+            username_file: &username_file,
+            password_file: &password_file,
+        },
+    )
+    .with_allowed_endpoints(&allowed);
+    let record = Record {
+        partition: Partition::new(0).unwrap(),
+        offset: RecordOffset::new(0).unwrap(),
+        key: None,
+        payload: Some(b"native-egress-fixture".to_vec()),
+        headers: Vec::new(),
+        timestamp_ms: None,
+    };
+    let result =
+        KafkaSink::secure(&client, "auth.output.egress").and_then(|mut sink| sink.deliver(&record));
+    match phase.as_str() {
+        "allowed" | "restored" => assert!(result.is_ok()),
+        "denied" => assert!(result.is_err()),
+        _ => panic!("invalid fixture phase"),
+    }
+}
