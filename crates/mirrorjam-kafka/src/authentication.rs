@@ -257,6 +257,39 @@ fn credential(value: Option<String>) -> Result<String, PortError> {
         .ok_or(PortError::Rejected)
 }
 
+/// Immutable non-secret policy captured at native client creation.
+pub(crate) struct BoundTrust {
+    cluster_id: String,
+    endpoints: Option<Vec<String>>,
+    pins: Option<DnsPins>,
+}
+
+impl SecureClient<'_> {
+    pub(crate) fn bound_trust(&self) -> BoundTrust {
+        BoundTrust {
+            cluster_id: self.tls.expected_cluster_id.into(),
+            endpoints: self.allowed_endpoints.map(<[String]>::to_vec),
+            pins: self.dns_pins.cloned(),
+        }
+    }
+}
+
+impl BoundTrust {
+    pub(crate) fn verify<C: ClientContext>(&self, client: &Client<C>) -> Result<(), PortError> {
+        let policy = SecureClient {
+            tls: TlsConnection {
+                brokers: "",
+                ca_file: "",
+                expected_cluster_id: &self.cluster_id,
+            },
+            authentication: Authentication::Tls,
+            allowed_endpoints: self.endpoints.as_deref(),
+            dns_pins: self.pins.as_ref(),
+        };
+        policy.verify(client)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,38 +385,5 @@ mod tests {
             assert_eq!(result, Err(PortError::Rejected));
             assert!(config.get("sasl.password").is_none());
         }
-    }
-}
-
-/// Immutable non-secret policy captured at native client creation.
-pub(crate) struct BoundTrust {
-    cluster_id: String,
-    endpoints: Option<Vec<String>>,
-    pins: Option<DnsPins>,
-}
-
-impl SecureClient<'_> {
-    pub(crate) fn bound_trust(&self) -> BoundTrust {
-        BoundTrust {
-            cluster_id: self.tls.expected_cluster_id.into(),
-            endpoints: self.allowed_endpoints.map(<[String]>::to_vec),
-            pins: self.dns_pins.cloned(),
-        }
-    }
-}
-
-impl BoundTrust {
-    pub(crate) fn verify<C: ClientContext>(&self, client: &Client<C>) -> Result<(), PortError> {
-        let policy = SecureClient {
-            tls: TlsConnection {
-                brokers: "",
-                ca_file: "",
-                expected_cluster_id: &self.cluster_id,
-            },
-            authentication: Authentication::Tls,
-            allowed_endpoints: self.endpoints.as_deref(),
-            dns_pins: self.pins.as_ref(),
-        };
-        policy.verify(client)
     }
 }
