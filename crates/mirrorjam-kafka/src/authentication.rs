@@ -1,4 +1,4 @@
-use super::TlsConnection;
+use super::{DnsPins, TlsConnection};
 use mirrorjam_engine::PortError;
 use rdkafka::client::Client;
 use rdkafka::{ClientConfig, ClientContext};
@@ -37,6 +37,7 @@ pub struct SecureClient<'a> {
     tls: TlsConnection<'a>,
     authentication: Authentication<'a>,
     allowed_endpoints: Option<&'a [String]>,
+    dns_pins: Option<&'a DnsPins>,
 }
 
 impl<'a> SecureClient<'a> {
@@ -45,12 +46,18 @@ impl<'a> SecureClient<'a> {
             tls,
             authentication,
             allowed_endpoints: None,
+            dns_pins: None,
         }
     }
 
     /// Startup metadata check only; external egress enforcement is required.
     pub fn with_allowed_endpoints(mut self, endpoints: &'a [String]) -> Self {
         self.allowed_endpoints = Some(endpoints);
+        self
+    }
+
+    pub fn with_dns_pins(mut self, pins: &'a DnsPins) -> Self {
+        self.dns_pins = Some(pins);
         self
     }
 
@@ -70,6 +77,7 @@ impl<'a> SecureClient<'a> {
     }
 
     pub(crate) fn verify<C: ClientContext>(&self, client: &Client<C>) -> Result<(), PortError> {
+        self.verify_dns()?;
         self.tls.verify(client)?;
         if let Some(allowed) = self.allowed_endpoints {
             let metadata = client
@@ -83,6 +91,17 @@ impl<'a> SecureClient<'a> {
             {
                 return Err(PortError::Rejected);
             }
+        }
+        Ok(())
+    }
+
+    fn verify_dns(&self) -> Result<(), PortError> {
+        if let Some(pins) = self.dns_pins {
+            let endpoints = self.allowed_endpoints.ok_or(PortError::Rejected)?;
+            if !pins.covers(endpoints) {
+                return Err(PortError::Rejected);
+            }
+            pins.verify()?;
         }
         Ok(())
     }
@@ -107,6 +126,7 @@ impl<'a> SecureClient<'a> {
                 return Err(PortError::Rejected);
             }
         }
+        self.verify_dns()?;
         self.tls.apply(config);
         config.set("log_level", "0");
         match &self.authentication {
