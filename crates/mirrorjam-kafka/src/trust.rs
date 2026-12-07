@@ -24,7 +24,10 @@ impl DnsPins {
                 || addresses.len() > 256
                 || addresses.iter().any(|address| address.port() != port)
                 || endpoints
-                    .insert(endpoint.to_ascii_lowercase(), addresses.into_iter().collect())
+                    .insert(
+                        endpoint.to_ascii_lowercase(),
+                        addresses.into_iter().collect(),
+                    )
                     .is_some()
             {
                 return Err(PortError::Rejected);
@@ -49,8 +52,7 @@ impl DnsPins {
     ) -> Result<(), PortError> {
         for (endpoint, expected) in &self.endpoints {
             let answers = resolve(endpoint)?;
-            if answers.len() > 256 || answers.into_iter().collect::<BTreeSet<_>>() != *expected
-            {
+            if answers.len() > 256 || answers.into_iter().collect::<BTreeSet<_>>() != *expected {
                 return Err(PortError::Rejected);
             }
         }
