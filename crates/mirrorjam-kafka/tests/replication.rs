@@ -171,3 +171,114 @@ fn supervised_idle_poll_stops_cooperatively() {
     worker.join().unwrap();
     assert!(started.elapsed() < Duration::from_secs(5));
 }
+
+#[test]
+#[ignore = "requires fresh disposable two-broker group fixture"]
+fn subscribed_group_scales_and_preserves_partition_ids() {
+    use mirrorjam_kafka::group::GroupRuntime;
+    use rdkafka::Message;
+    use rdkafka::consumer::CommitMode;
+    use std::collections::BTreeSet;
+
+    const IN: &str = "mirrorjam.group.input";
+    const OUT: &str = "mirrorjam.group.output";
+    const G: &str = "mirrorjam-group-e2e";
+    let admin: BaseConsumer = ClientConfig::new()
+        .set("bootstrap.servers", SOURCE)
+        .set("group.id", G)
+        .set("enable.auto.commit", "false")
+        .create()
+        .unwrap();
+    let mut initial = TopicPartitionList::new();
+    for part in 0..4 {
+        initial
+            .add_partition_offset(IN, part, Offset::Offset(0))
+            .unwrap();
+    }
+    admin.commit(&initial, CommitMode::Sync).unwrap();
+    let mut seed = KafkaSink::new(SOURCE, IN).unwrap();
+    let checkpoint = |expected: i64| {
+        let offsets = admin
+            .committed_offsets(initial.clone(), Duration::from_secs(5))
+            .unwrap();
+        (0..4).all(|part| {
+            offsets.find_partition(IN, part).unwrap().offset() == Offset::Offset(expected)
+        })
+    };
+    let mut first = GroupRuntime::local(SOURCE, TARGET, G, IN, OUT).unwrap();
+    let mut second = None;
+    for stage in 0..3 {
+        if stage == 1 {
+            second = Some(GroupRuntime::local(SOURCE, TARGET, G, IN, OUT).unwrap());
+        } else if stage == 2 {
+            drop(second.take());
+        }
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            assert!(Instant::now() < deadline, "assignment did not converge");
+            first.step().unwrap();
+            if let Some(member) = second.as_mut() {
+                member.step().unwrap();
+                if first.assigned_partitions().unwrap() == 2
+                    && member.assigned_partitions().unwrap() == 2
+                {
+                    break;
+                }
+            } else if first.assigned_partitions().unwrap() == 4 {
+                break;
+            }
+        }
+        for part in 0..4 {
+            let payload = format!("{part}:{stage}").into_bytes();
+            seed.deliver(&record(Partition::new(part).unwrap(), stage, Some(payload)))
+                .unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while !checkpoint(stage + 1) {
+            assert!(
+                Instant::now() < deadline,
+                "durable checkpoint did not converge"
+            );
+            first.step().unwrap();
+            if let Some(member) = second.as_mut() {
+                member.step().unwrap();
+            }
+        }
+    }
+    drop(first);
+    let verifier: BaseConsumer = ClientConfig::new()
+        .set("bootstrap.servers", TARGET)
+        .set("group.id", "mirrorjam-group-verifier")
+        .set("enable.auto.commit", "false")
+        .set("enable.auto.offset.store", "false")
+        .create()
+        .unwrap();
+    let mut assignment = TopicPartitionList::new();
+    for part in 0..4 {
+        assignment
+            .add_partition_offset(OUT, part, Offset::Offset(0))
+            .unwrap();
+    }
+    verifier.assign(&assignment).unwrap();
+    let mut seen = BTreeSet::new();
+    let mut total = 0;
+    for part in 0..4 {
+        let (_, high) = verifier
+            .fetch_watermarks(OUT, part, Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(high, 3);
+        total += high;
+    }
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while seen.len() < total as usize {
+        assert!(Instant::now() < deadline);
+        if let Some(message) = verifier.poll(Duration::from_millis(250)) {
+            let message = message.unwrap();
+            let expected = format!("{}:{}", message.partition(), message.offset());
+            assert_eq!(message.payload(), Some(expected.as_bytes()));
+            assert!(seen.insert((message.partition(), message.offset())));
+        }
+    }
+    assert_eq!(seen.len(), 12);
+    assert!(checkpoint(3));
+}
