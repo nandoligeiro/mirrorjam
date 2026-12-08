@@ -73,6 +73,14 @@ impl GroupRuntime {
         })
     }
 
+    /// Current native assignment size, for bounded fixture coordination.
+    pub fn assigned_partitions(&self) -> Result<usize, PortError> {
+        self.consumer
+            .assignment()
+            .map(|assignment| assignment.count())
+            .map_err(|_| PortError::Unavailable)
+    }
+
     pub fn step(&mut self) -> Result<bool, PortError> {
         if self.halted {
             return Err(PortError::Rejected);
