@@ -5,6 +5,7 @@ use mirrorjam_engine::ownership::Ownership;
 use mirrorjam_engine::{Header, PortError, Record, RecordSink};
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer, ConsumerContext, Rebalance};
 use rdkafka::message::Headers;
+use rdkafka::producer::Producer;
 use rdkafka::{ClientContext, Message, Offset, TopicPartitionList};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -17,7 +18,7 @@ struct Context {
 impl ClientContext for Context {}
 
 impl ConsumerContext for Context {
-    fn pre_rebalance<'a>(&self, _rebalance: &Rebalance<'a>) {
+    fn pre_rebalance(&self, _consumer: &BaseConsumer<Self>, _rebalance: &Rebalance<'_>) {
         self.revision.fetch_add(1, Ordering::SeqCst);
     }
 }
