@@ -72,7 +72,11 @@ impl Ownership {
         Ok(())
     }
 
-    pub fn admit(&mut self, partition: Partition, offset: RecordOffset) -> Result<Ticket, PortError> {
+    pub fn admit(
+        &mut self,
+        partition: Partition,
+        offset: RecordOffset,
+    ) -> Result<Ticket, PortError> {
         if self.halted {
             return Err(PortError::Rejected);
         }
