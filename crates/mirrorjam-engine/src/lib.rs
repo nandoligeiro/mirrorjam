@@ -2,6 +2,7 @@
 
 pub mod lifecycle;
 pub mod ownership;
+pub mod resilience;
 
 use mirrorjam_core::{Partition, RecordOffset};
 use std::fmt;
