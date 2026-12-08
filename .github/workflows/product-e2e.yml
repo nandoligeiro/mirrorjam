@@ -34,8 +34,14 @@ jobs:
           done
       - name: Provision empty cancellation topic
         run: docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:19092 --create --topic mirrorjam.idle --partitions 1 --replication-factor 1
+      - name: Provision group replication topics
+        run: |
+          docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:19092 --create --topic mirrorjam.group.input --partitions 4 --replication-factor 1
+          docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:29092 --create --topic mirrorjam.group.output --partitions 4 --replication-factor 1
       - name: Replicate and verify actual broker state
-        run: timeout 180 cargo test --locked -p mirrorjam-kafka --test replication -- --ignored
+        run: timeout 180 cargo test --locked -p mirrorjam-kafka --test replication -- --ignored --skip subscribed_group_scales_and_preserves_partition_ids
+      - name: Distributed group replication
+        run: timeout 600 cargo test --locked -p mirrorjam-kafka --test replication -- --ignored --exact subscribed_group_scales_and_preserves_partition_ids
       - name: Build CLI
         run: cargo build --locked -p mirrorjam-cli
       - name: Provision separate CLI topics and seed
