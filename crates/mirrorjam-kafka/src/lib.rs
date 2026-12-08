@@ -3,6 +3,9 @@
 
 mod authentication;
 mod composition;
+mod trust;
+
+pub use trust::DnsPins;
 
 pub use composition::ConfiguredClient;
 
@@ -36,6 +39,8 @@ pub struct KafkaSink {
     producer: FutureProducer,
     runtime: Runtime,
     topic: String,
+    trust: trust::SessionTrust,
+    bound_trust: Option<authentication::BoundTrust>,
 }
 
 /// TLS-only connection for the isolated integration slice.
@@ -250,6 +255,17 @@ impl RecordSource for KafkaSource {
 }
 
 impl KafkaSink {
+    /// Explicit live metadata and DNS boundary. Does not constrain native sockets.
+    /// Any failed check permanently rejects this sink.
+    pub fn revalidate(&mut self) -> Result<(), PortError> {
+        self.trust.check(|| {
+            self.bound_trust
+                .as_ref()
+                .ok_or(PortError::Rejected)?
+                .verify(self.producer.client())
+        })
+    }
+
     pub fn verify_single_partition(&self) -> Result<(), PortError> {
         let metadata = self
             .producer
@@ -313,12 +329,15 @@ impl KafkaSink {
             producer,
             runtime,
             topic: topic.into(),
+            trust: trust::SessionTrust::default(),
+            bound_trust: tls.map(SecureClient::bound_trust),
         })
     }
 }
 
 impl RecordSink for KafkaSink {
     fn deliver(&mut self, record: &Record) -> Result<(), PortError> {
+        self.trust.check(|| Ok(()))?;
         let mut headers = OwnedHeaders::new();
         for header in &record.headers {
             headers = headers.insert(KafkaHeader {
