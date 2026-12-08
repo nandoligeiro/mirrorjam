@@ -3,6 +3,7 @@
 
 mod authentication;
 mod composition;
+pub mod group;
 mod trust;
 
 pub use trust::DnsPins;
