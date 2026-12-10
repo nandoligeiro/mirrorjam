@@ -282,3 +282,110 @@ fn subscribed_group_scales_and_preserves_partition_ids() {
     assert_eq!(seen.len(), 12);
     assert!(checkpoint(3));
 }
+
+#[test]
+#[ignore = "requires disposable brokers and separate flow topics"]
+fn oversized_flow_halts_without_blocking_healthy_flow() {
+    use mirrorjam_engine::PortError;
+    use mirrorjam_kafka::group::GroupRuntime;
+    use rdkafka::consumer::CommitMode;
+
+    let partition = Partition::new(0).unwrap();
+    let mut flows = Vec::new();
+    for (input, output, group) in [
+        (
+            "mirrorjam.large.input",
+            "mirrorjam.large.output",
+            "mirrorjam-large-e2e",
+        ),
+        (
+            "mirrorjam.healthy.input",
+            "mirrorjam.healthy.output",
+            "mirrorjam-healthy-e2e",
+        ),
+    ] {
+        let admin: BaseConsumer = ClientConfig::new()
+            .set("bootstrap.servers", SOURCE)
+            .set("group.id", group)
+            .set("enable.auto.commit", "false")
+            .create()
+            .unwrap();
+        let mut offsets = TopicPartitionList::new();
+        offsets
+            .add_partition_offset(input, 0, Offset::Offset(0))
+            .unwrap();
+        admin.commit(&offsets, CommitMode::Sync).unwrap();
+        let runtime = GroupRuntime::local(SOURCE, TARGET, group, input, output)
+            .unwrap()
+            .with_record_limit(64)
+            .unwrap();
+        flows.push((runtime, admin, offsets));
+    }
+    let mut large = KafkaSink::new(SOURCE, "mirrorjam.large.input").unwrap();
+    large
+        .deliver(&record(partition, 0, Some(vec![7; 128])))
+        .unwrap();
+    let mut healthy = KafkaSink::new(SOURCE, "mirrorjam.healthy.input").unwrap();
+    healthy
+        .deliver(&record(partition, 0, Some(b"healthy-first".to_vec())))
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut rejected = false;
+    let mut committed = false;
+    while !rejected || !committed {
+        assert!(Instant::now() < deadline);
+        if !rejected {
+            match flows[0].0.step() {
+                Ok(false) => {}
+                Err(PortError::Rejected) => rejected = true,
+                other => panic!("unexpected failing-flow outcome: {other:?}"),
+            }
+        }
+        if !committed {
+            committed = flows[1].0.step().unwrap();
+        }
+    }
+    assert_eq!(flows[0].0.step(), Err(PortError::Rejected));
+    healthy
+        .deliver(&record(partition, 1, Some(b"healthy-second".to_vec())))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while !flows[1].0.step().unwrap() {
+        assert!(Instant::now() < deadline);
+    }
+    assert_eq!(flows[0].0.stats().rejected, 1);
+    assert_eq!(flows[0].0.stats().delivered, 0);
+    assert_eq!(flows[0].0.stats().checkpointed, 0);
+    assert_eq!(flows[1].0.stats().delivered, 2);
+    assert_eq!(flows[1].0.stats().checkpointed, 2);
+    assert_eq!(flows[0].0.lag(partition).unwrap(), Some(1));
+    assert_eq!(flows[1].0.lag(partition).unwrap(), Some(0));
+    for ((_, admin, offsets), (topic, expected)) in flows.iter().zip([
+        ("mirrorjam.large.input", 0),
+        ("mirrorjam.healthy.input", 2),
+    ]) {
+        let durable = admin
+            .committed_offsets(offsets.clone(), Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(
+            durable.find_partition(topic, 0).unwrap().offset(),
+            Offset::Offset(expected)
+        );
+    }
+    let verifier: BaseConsumer = ClientConfig::new()
+        .set("bootstrap.servers", TARGET)
+        .set("group.id", "mirrorjam-isolation-verifier")
+        .set("enable.auto.commit", "false")
+        .create()
+        .unwrap();
+    for (topic, expected) in [
+        ("mirrorjam.large.output", 0),
+        ("mirrorjam.healthy.output", 2),
+    ] {
+        let (_, high) = verifier
+            .fetch_watermarks(topic, 0, Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(high, expected);
+    }
+}
