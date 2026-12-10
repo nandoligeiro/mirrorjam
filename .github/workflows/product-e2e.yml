@@ -29,19 +29,28 @@ jobs:
             topic=mirrorjam.input
             if [[ "$port" == 29092 ]]; then topic=mirrorjam.output; fi
             timeout 120 bash -c 'until docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:"$1" --list; do sleep 2; done' _ "$port"
-            docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server "127.0.0.1:$port" --create --topic "$topic" --partitions 1 --replication-factor 1
+            docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server "127.0.0.1:$port" --create --topic "$topic" --partitions 1 --replication-factor 1 --config retention.ms=-1 --config retention.bytes=-1
             timeout 90 bash -c 'until docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server 127.0.0.1:"$1" --describe --group mirrorjam-readiness; do sleep 2; done' _ "$port"
           done
       - name: Provision empty cancellation topic
-        run: docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:19092 --create --topic mirrorjam.idle --partitions 1 --replication-factor 1
+        run: docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:19092 --create --topic mirrorjam.idle --partitions 1 --replication-factor 1 --config retention.ms=-1 --config retention.bytes=-1
       - name: Provision group replication topics
         run: |
-          docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:19092 --create --topic mirrorjam.group.input --partitions 4 --replication-factor 1
-          docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:29092 --create --topic mirrorjam.group.output --partitions 4 --replication-factor 1
+          docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:19092 --create --topic mirrorjam.group.input --partitions 4 --replication-factor 1 --config retention.ms=-1 --config retention.bytes=-1
+          docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:29092 --create --topic mirrorjam.group.output --partitions 4 --replication-factor 1 --config retention.ms=-1 --config retention.bytes=-1
+      - name: Provision isolated flow topics
+        run: |
+          set -euo pipefail
+          for flow in large healthy; do
+            docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:19092 --create --topic "mirrorjam.$flow.input" --partitions 1 --replication-factor 1 --config retention.ms=-1 --config retention.bytes=-1
+            docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:29092 --create --topic "mirrorjam.$flow.output" --partitions 1 --replication-factor 1 --config retention.ms=-1 --config retention.bytes=-1
+          done
       - name: Replicate and verify actual broker state
-        run: timeout 180 cargo test --locked -p mirrorjam-kafka --test replication -- --ignored --skip subscribed_group_scales_and_preserves_partition_ids
+        run: timeout 180 cargo test --locked -p mirrorjam-kafka --test replication -- --ignored --skip subscribed_group_scales_and_preserves_partition_ids --skip oversized_flow_halts_without_blocking_healthy_flow
       - name: Distributed group replication
         run: timeout 600 cargo test --locked -p mirrorjam-kafka --test replication -- --ignored --exact subscribed_group_scales_and_preserves_partition_ids
+      - name: Oversize admission and flow isolation
+        run: timeout 240 cargo test --locked -p mirrorjam-kafka --test replication -- --ignored --exact oversized_flow_halts_without_blocking_healthy_flow
       - name: Build CLI
         run: cargo build --locked -p mirrorjam-cli
       - name: Provision separate CLI topics and seed
@@ -51,7 +60,7 @@ jobs:
           for port in 19092 29092; do
             topic=mirrorjam.cli.input
             if [[ "$port" == 29092 ]]; then topic=mirrorjam.cli.output; fi
-            docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server "127.0.0.1:$port" --create --topic "$topic" --partitions 1 --replication-factor 1
+            docker run --rm --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-topics.sh --bootstrap-server "127.0.0.1:$port" --create --topic "$topic" --partitions 1 --replication-factor 1 --config retention.ms=-1 --config retention.bytes=-1
           done
           printf 'first\nsecond\n' | docker run --rm -i --network host apache/kafka:4.0.2 /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server 127.0.0.1:19092 --topic mirrorjam.cli.input --producer-property acks=all
       - name: CLI runtime and restart

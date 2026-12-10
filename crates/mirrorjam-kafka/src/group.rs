@@ -2,13 +2,14 @@
 use crate::{KafkaSink, consumer_config};
 use mirrorjam_core::{Partition, RecordOffset};
 use mirrorjam_engine::ownership::Ownership;
+use mirrorjam_engine::resilience::{Budget, Operation, durable_lag, record_bytes, retry_delay};
 use mirrorjam_engine::{Header, PortError, Record, RecordSink};
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer, ConsumerContext, Rebalance};
 use rdkafka::message::Headers;
 use rdkafka::producer::Producer;
 use rdkafka::{ClientContext, Message, Offset, TopicPartitionList};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct Context {
@@ -32,9 +33,54 @@ pub struct GroupRuntime {
     ownership: Ownership,
     revision: Option<u64>,
     halted: bool,
+    budget: Budget,
+    stats: GroupStats,
+}
+
+/// Process-local, bounded-cardinality counters; no identifiers or payloads.
+#[derive(Default, Clone, Copy)]
+pub struct GroupStats {
+    pub admitted: u64,
+    pub rejected: u64,
+    pub delivered: u64,
+    pub checkpointed: u64,
+    pub confirmation_micros: u64,
+    pub admitted_bytes: u64,
+}
+
+impl GroupStats {
+    pub fn metrics(self) -> String {
+        format!(
+            concat!(
+                "# TYPE mirrorjam_group_admitted_total counter\nmirrorjam_group_admitted_total {}\n",
+                "# TYPE mirrorjam_group_rejected_total counter\nmirrorjam_group_rejected_total {}\n",
+                "# TYPE mirrorjam_group_delivered_total counter\nmirrorjam_group_delivered_total {}\n",
+                "# TYPE mirrorjam_group_checkpointed_total counter\nmirrorjam_group_checkpointed_total {}\n",
+                "# TYPE mirrorjam_group_confirmation_microseconds_total counter\nmirrorjam_group_confirmation_microseconds_total {}\n",
+                "# TYPE mirrorjam_group_admitted_bytes_total counter\nmirrorjam_group_admitted_bytes_total {}\n"
+            ),
+            self.admitted,
+            self.rejected,
+            self.delivered,
+            self.checkpointed,
+            self.confirmation_micros,
+            self.admitted_bytes
+        )
+    }
 }
 
 impl GroupRuntime {
+    pub fn stats(&self) -> GroupStats {
+        self.stats
+    }
+
+    /// Fixture-specific admission ceiling, with native queues unchanged.
+    /// Must be set before polling; not a process RSS guarantee.
+    pub fn with_record_limit(mut self, bytes: usize) -> Result<Self, PortError> {
+        self.budget = Budget::new(bytes, 1)?;
+        Ok(self)
+    }
+
     pub fn local(
         source: &str,
         target: &str,
@@ -48,15 +94,19 @@ impl GroupRuntime {
         let mut config = consumer_config(source, group);
         config
             .set("partition.assignment.strategy", "range")
-            .set("max.poll.interval.ms", "300000");
+            .set("max.poll.interval.ms", "300000")
+            .set("queued.max.messages.kbytes", "16384")
+            .set("queued.min.messages", "1")
+            .set("fetch.max.bytes", "8388608")
+            .set("max.partition.fetch.bytes", "4194304");
         let consumer: BaseConsumer<Context> = config
             .create_with_context(Context::default())
             .map_err(|_| PortError::Rejected)?;
         // The caller must initialize all source partition checkpoints explicitly.
         // No automatic reset when offsets are missing or expired.
         let sink = KafkaSink::new(target, output)?;
-        let input_count = partition_count(consumer.client(), input)?;
-        let output_count = partition_count(sink.producer.client(), output)?;
+        let input_count = retry_read(|| partition_count(consumer.client(), input))?;
+        let output_count = retry_read(|| partition_count(sink.producer.client(), output))?;
         if input_count != output_count {
             return Err(PortError::Rejected);
         }
@@ -70,6 +120,8 @@ impl GroupRuntime {
             ownership: Ownership::default(),
             revision: None,
             halted: false,
+            budget: Budget::new(4 * 1024 * 1024, 1)?,
+            stats: GroupStats::default(),
         })
     }
 
@@ -79,6 +131,30 @@ impl GroupRuntime {
             .assignment()
             .map(|assignment| assignment.count())
             .map_err(|_| PortError::Unavailable)
+    }
+
+    /// Read-only offset-distance sample. Not a count of eligible records.
+    /// Missing or invalid checkpoints are unknown, never zero.
+    pub fn lag(&self, partition: Partition) -> Result<Option<u64>, PortError> {
+        let timeout = Duration::from_secs(5);
+        let mut query = TopicPartitionList::new();
+        query.add_partition(&self.topic, partition.get());
+        let offsets = self
+            .consumer
+            .committed_offsets(query, timeout)
+            .map_err(|_| PortError::Unavailable)?;
+        let committed = offsets
+            .find_partition(&self.topic, partition.get())
+            .ok_or(PortError::Rejected)?;
+        let position = match committed.offset() {
+            Offset::Offset(value) => Some(value),
+            _ => None,
+        };
+        let (low, high) = self
+            .consumer
+            .fetch_watermarks(&self.topic, partition.get(), timeout)
+            .map_err(|_| PortError::Unavailable)?;
+        Ok(durable_lag(low, high, position))
     }
 
     pub fn step(&mut self) -> Result<bool, PortError> {
@@ -115,7 +191,25 @@ impl GroupRuntime {
         }
         let partition = Partition::new(message.partition()).map_err(|_| PortError::Rejected)?;
         let offset = RecordOffset::new(message.offset()).map_err(|_| PortError::Rejected)?;
+        let bytes = record_bytes(
+            message.key().map_or(0, <[u8]>::len),
+            message.payload().map_or(0, <[u8]>::len),
+            message.headers().into_iter().flat_map(|headers| {
+                headers
+                    .iter()
+                    .map(|header| (header.key.len(), header.value.map_or(0, <[u8]>::len)))
+            }),
+        )?;
+        let _lease = match self.budget.admit(bytes) {
+            Ok(lease) => lease,
+            Err(error) => {
+                self.stats.rejected = self.stats.rejected.saturating_add(1);
+                return Err(error);
+            }
+        };
         let ticket = self.ownership.admit(partition, offset)?;
+        self.stats.admitted = self.stats.admitted.saturating_add(1);
+        self.stats.admitted_bytes = self.stats.admitted_bytes.saturating_add(bytes as u64);
         let record = Record {
             partition,
             offset,
@@ -136,7 +230,11 @@ impl GroupRuntime {
             timestamp_ms: message.timestamp().to_millis(),
         };
         drop(message);
+        let started = Instant::now();
         self.sink.deliver(&record)?;
+        self.stats.delivered = self.stats.delivered.saturating_add(1);
+        let elapsed = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        self.stats.confirmation_micros = self.stats.confirmation_micros.saturating_add(elapsed);
         if self.consumer.assignment_lost()
             || self.consumer.context().revision.load(Ordering::SeqCst) != revision
         {
@@ -152,6 +250,7 @@ impl GroupRuntime {
                 .commit(&offsets, CommitMode::Sync)
                 .map_err(|_| PortError::Ambiguous)
         })?;
+        self.stats.checkpointed = self.stats.checkpointed.saturating_add(1);
         Ok(true)
     }
 
@@ -195,6 +294,27 @@ impl GroupRuntime {
             ));
         }
         Ok(positions)
+    }
+}
+
+// Startup metadata only: no message admitted, no offset written.
+// Never used for delivery or checkpoint operations.
+fn retry_read<T>(mut read: impl FnMut() -> Result<T, PortError>) -> Result<T, PortError> {
+    let mut attempt = 0;
+    loop {
+        match read() {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                let entropy = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |value| u64::from(value.subsec_nanos()));
+                let Some(delay) = retry_delay(Operation::ReadOnly, error, attempt, entropy) else {
+                    return Err(error);
+                };
+                std::thread::sleep(delay);
+                attempt += 1;
+            }
+        }
     }
 }
 
