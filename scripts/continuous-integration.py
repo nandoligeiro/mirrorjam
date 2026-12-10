@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise actual continuous CLI stop and restart against disposable brokers."""
 import signal
+import urllib.request
 import subprocess
 import sys
 import tempfile
@@ -49,7 +50,7 @@ def session(directory, label, expected, stop_signal=None, native=False):
             "examples/local-experimental.yaml", "--experimental-local", "--continuous",
         ]
         if native:
-            command.append("--signals")
+            command.extend(["--signals", "--management-port", "0"])
         elif stop_signal is not None:
             command = [sys.executable, "scripts/supervise-local.py", "--config",
                        "examples/local-experimental.yaml"]
@@ -59,10 +60,23 @@ def session(directory, label, expected, stop_signal=None, native=False):
         )
         try:
             wait_until(lambda: "event=runtime_ready" in Path(log.name).read_text(), process)
+            if native:
+                address = next(line.split("address=", 1)[1] for line in Path(log.name).read_text().splitlines()
+                               if line.startswith("event=management_started address="))
+                assert address.startswith("127.0.0.1:")
+                def management(endpoint):
+                    with urllib.request.urlopen(f"http://{address}/{endpoint}", timeout=3) as response:
+                        assert response.status == 200
+                        return response.read().decode()
+                management("healthz")
+                management("readyz")
+                assert "mirrorjam_records_checkpointed_total 0" in management("metrics")
             kafka(19092, "console-producer", "--topic", "mirrorjam.cli.input",
                   "--producer-property", "acks=all", data=label + "\n")
             wait_until(lambda: checkpoint() == expected, process)
             assert watermark() == f"mirrorjam.cli.output:0:{expected}"
+            if native:
+                wait_until(lambda: "mirrorjam_records_checkpointed_total 1" in management("metrics"), process)
             if stop_signal is None:
                 assert process.stdin is not None
                 process.stdin.write(b"\n")
