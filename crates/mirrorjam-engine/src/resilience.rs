@@ -91,7 +91,9 @@ pub fn retry_delay(
         return None;
     }
     let ceiling = 100_u64 << attempt;
-    Some(Duration::from_millis(ceiling / 2 + entropy % (ceiling / 2 + 1)))
+    Some(Duration::from_millis(
+        ceiling / 2 + entropy % (ceiling / 2 + 1),
+    ))
 }
 
 /// Offset distance, not a count of eligible records.
@@ -114,10 +116,7 @@ mod tests {
         drop(budget.admit(10).unwrap());
         assert!(budget.admit(10).is_ok());
         assert_eq!(record_bytes(2, 3, [(1, 4)]), Ok(10));
-        assert_eq!(
-            record_bytes(usize::MAX, 1, []),
-            Err(PortError::Rejected)
-        );
+        assert_eq!(record_bytes(usize::MAX, 1, []), Err(PortError::Rejected));
     }
 
     #[test]
