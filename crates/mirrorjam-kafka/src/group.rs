@@ -2,6 +2,7 @@
 use crate::{KafkaSink, consumer_config};
 use mirrorjam_core::{Partition, RecordOffset};
 use mirrorjam_engine::ownership::Ownership;
+use mirrorjam_engine::resilience::{Budget, durable_lag, record_bytes};
 use mirrorjam_engine::{Header, PortError, Record, RecordSink};
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer, ConsumerContext, Rebalance};
 use rdkafka::message::Headers;
@@ -32,6 +33,7 @@ pub struct GroupRuntime {
     ownership: Ownership,
     revision: Option<u64>,
     halted: bool,
+    budget: Budget,
 }
 
 impl GroupRuntime {
@@ -48,7 +50,11 @@ impl GroupRuntime {
         let mut config = consumer_config(source, group);
         config
             .set("partition.assignment.strategy", "range")
-            .set("max.poll.interval.ms", "300000");
+            .set("max.poll.interval.ms", "300000")
+            .set("queued.max.messages.kbytes", "16384")
+            .set("queued.min.messages", "1")
+            .set("fetch.max.bytes", "8388608")
+            .set("max.partition.fetch.bytes", "4194304");
         let consumer: BaseConsumer<Context> = config
             .create_with_context(Context::default())
             .map_err(|_| PortError::Rejected)?;
@@ -70,6 +76,7 @@ impl GroupRuntime {
             ownership: Ownership::default(),
             revision: None,
             halted: false,
+            budget: Budget::new(4 * 1024 * 1024, 1)?,
         })
     }
 
@@ -79,6 +86,30 @@ impl GroupRuntime {
             .assignment()
             .map(|assignment| assignment.count())
             .map_err(|_| PortError::Unavailable)
+    }
+
+    /// Read-only offset-distance sample. Not a count of eligible records.
+    /// Missing or invalid checkpoints are unknown, never zero.
+    pub fn lag(&self, partition: Partition) -> Result<Option<u64>, PortError> {
+        let timeout = Duration::from_secs(5);
+        let mut query = TopicPartitionList::new();
+        query.add_partition(&self.topic, partition.get());
+        let offsets = self
+            .consumer
+            .committed_offsets(query, timeout)
+            .map_err(|_| PortError::Unavailable)?;
+        let committed = offsets
+            .find_partition(&self.topic, partition.get())
+            .ok_or(PortError::Rejected)?;
+        let position = match committed.offset() {
+            Offset::Offset(value) => Some(value),
+            _ => None,
+        };
+        let (low, high) = self
+            .consumer
+            .fetch_watermarks(&self.topic, partition.get(), timeout)
+            .map_err(|_| PortError::Unavailable)?;
+        Ok(durable_lag(low, high, position))
     }
 
     pub fn step(&mut self) -> Result<bool, PortError> {
@@ -115,6 +146,16 @@ impl GroupRuntime {
         }
         let partition = Partition::new(message.partition()).map_err(|_| PortError::Rejected)?;
         let offset = RecordOffset::new(message.offset()).map_err(|_| PortError::Rejected)?;
+        let bytes = record_bytes(
+            message.key().map_or(0, <[u8]>::len),
+            message.payload().map_or(0, <[u8]>::len),
+            message.headers().into_iter().flat_map(|headers| {
+                headers
+                    .iter()
+                    .map(|header| (header.key.len(), header.value.map_or(0, <[u8]>::len)))
+            }),
+        )?;
+        let _lease = self.budget.admit(bytes)?;
         let ticket = self.ownership.admit(partition, offset)?;
         let record = Record {
             partition,
