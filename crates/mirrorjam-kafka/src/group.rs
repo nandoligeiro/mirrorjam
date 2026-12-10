@@ -2,7 +2,7 @@
 use crate::{KafkaSink, consumer_config};
 use mirrorjam_core::{Partition, RecordOffset};
 use mirrorjam_engine::ownership::Ownership;
-use mirrorjam_engine::resilience::{Budget, durable_lag, record_bytes};
+use mirrorjam_engine::resilience::{Budget, Operation, durable_lag, record_bytes, retry_delay};
 use mirrorjam_engine::{Header, PortError, Record, RecordSink};
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer, ConsumerContext, Rebalance};
 use rdkafka::message::Headers;
@@ -74,6 +74,13 @@ impl GroupRuntime {
         self.stats
     }
 
+    /// Fixture-specific admission ceiling, with native queues unchanged.
+    /// Must be set before polling; not a process RSS guarantee.
+    pub fn with_record_limit(mut self, bytes: usize) -> Result<Self, PortError> {
+        self.budget = Budget::new(bytes, 1)?;
+        Ok(self)
+    }
+
     pub fn local(
         source: &str,
         target: &str,
@@ -98,8 +105,8 @@ impl GroupRuntime {
         // The caller must initialize all source partition checkpoints explicitly.
         // No automatic reset when offsets are missing or expired.
         let sink = KafkaSink::new(target, output)?;
-        let input_count = partition_count(consumer.client(), input)?;
-        let output_count = partition_count(sink.producer.client(), output)?;
+        let input_count = retry_read(|| partition_count(consumer.client(), input))?;
+        let output_count = retry_read(|| partition_count(sink.producer.client(), output))?;
         if input_count != output_count {
             return Err(PortError::Rejected);
         }
@@ -287,6 +294,27 @@ impl GroupRuntime {
             ));
         }
         Ok(positions)
+    }
+}
+
+// Startup metadata only: no message admitted, no offset written.
+// Never used for delivery or checkpoint operations.
+fn retry_read<T>(mut read: impl FnMut() -> Result<T, PortError>) -> Result<T, PortError> {
+    let mut attempt = 0;
+    loop {
+        match read() {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                let entropy = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |value| u64::from(value.subsec_nanos()));
+                let Some(delay) = retry_delay(Operation::ReadOnly, error, attempt, entropy) else {
+                    return Err(error);
+                };
+                std::thread::sleep(delay);
+                attempt += 1;
+            }
+        }
     }
 }
 
