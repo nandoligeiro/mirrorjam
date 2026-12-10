@@ -9,7 +9,7 @@ use rdkafka::message::Headers;
 use rdkafka::producer::Producer;
 use rdkafka::{ClientContext, Message, Offset, TopicPartitionList};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct Context {
@@ -34,9 +34,46 @@ pub struct GroupRuntime {
     revision: Option<u64>,
     halted: bool,
     budget: Budget,
+    stats: GroupStats,
+}
+
+/// Process-local, bounded-cardinality counters; no identifiers or payloads.
+#[derive(Default, Clone, Copy)]
+pub struct GroupStats {
+    pub admitted: u64,
+    pub rejected: u64,
+    pub delivered: u64,
+    pub checkpointed: u64,
+    pub confirmation_micros: u64,
+    pub admitted_bytes: u64,
+}
+
+impl GroupStats {
+    pub fn metrics(self) -> String {
+        format!(
+            concat!(
+                "# TYPE mirrorjam_group_admitted_total counter\nmirrorjam_group_admitted_total {}\n",
+                "# TYPE mirrorjam_group_rejected_total counter\nmirrorjam_group_rejected_total {}\n",
+                "# TYPE mirrorjam_group_delivered_total counter\nmirrorjam_group_delivered_total {}\n",
+                "# TYPE mirrorjam_group_checkpointed_total counter\nmirrorjam_group_checkpointed_total {}\n",
+                "# TYPE mirrorjam_group_confirmation_microseconds_total counter\nmirrorjam_group_confirmation_microseconds_total {}\n",
+                "# TYPE mirrorjam_group_admitted_bytes_total counter\nmirrorjam_group_admitted_bytes_total {}\n"
+            ),
+            self.admitted,
+            self.rejected,
+            self.delivered,
+            self.checkpointed,
+            self.confirmation_micros,
+            self.admitted_bytes
+        )
+    }
 }
 
 impl GroupRuntime {
+    pub fn stats(&self) -> GroupStats {
+        self.stats
+    }
+
     pub fn local(
         source: &str,
         target: &str,
@@ -77,6 +114,7 @@ impl GroupRuntime {
             revision: None,
             halted: false,
             budget: Budget::new(4 * 1024 * 1024, 1)?,
+            stats: GroupStats::default(),
         })
     }
 
@@ -155,8 +193,16 @@ impl GroupRuntime {
                     .map(|header| (header.key.len(), header.value.map_or(0, <[u8]>::len)))
             }),
         )?;
-        let _lease = self.budget.admit(bytes)?;
+        let _lease = match self.budget.admit(bytes) {
+            Ok(lease) => lease,
+            Err(error) => {
+                self.stats.rejected = self.stats.rejected.saturating_add(1);
+                return Err(error);
+            }
+        };
         let ticket = self.ownership.admit(partition, offset)?;
+        self.stats.admitted = self.stats.admitted.saturating_add(1);
+        self.stats.admitted_bytes = self.stats.admitted_bytes.saturating_add(bytes as u64);
         let record = Record {
             partition,
             offset,
@@ -177,7 +223,11 @@ impl GroupRuntime {
             timestamp_ms: message.timestamp().to_millis(),
         };
         drop(message);
+        let started = Instant::now();
         self.sink.deliver(&record)?;
+        self.stats.delivered = self.stats.delivered.saturating_add(1);
+        let elapsed = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        self.stats.confirmation_micros = self.stats.confirmation_micros.saturating_add(elapsed);
         if self.consumer.assignment_lost()
             || self.consumer.context().revision.load(Ordering::SeqCst) != revision
         {
@@ -193,6 +243,7 @@ impl GroupRuntime {
                 .commit(&offsets, CommitMode::Sync)
                 .map_err(|_| PortError::Ambiguous)
         })?;
+        self.stats.checkpointed = self.stats.checkpointed.saturating_add(1);
         Ok(true)
     }
 
