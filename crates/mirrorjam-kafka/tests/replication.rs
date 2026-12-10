@@ -176,7 +176,6 @@ fn supervised_idle_poll_stops_cooperatively() {
 #[ignore = "requires fresh disposable two-broker group fixture"]
 fn subscribed_group_scales_and_preserves_partition_ids() {
     use mirrorjam_kafka::group::GroupRuntime;
-    use rdkafka::Message;
     use rdkafka::consumer::CommitMode;
     use std::collections::BTreeSet;
 
@@ -253,30 +252,35 @@ fn subscribed_group_scales_and_preserves_partition_ids() {
         .set("enable.auto.offset.store", "false")
         .create()
         .unwrap();
-    let mut assignment = TopicPartitionList::new();
-    for part in 0..4 {
-        assignment
-            .add_partition_offset(OUT, part, Offset::Offset(0))
-            .unwrap();
-    }
-    verifier.assign(&assignment).unwrap();
     let mut seen = BTreeSet::new();
-    let mut total = 0;
     for part in 0..4 {
-        let (_, high) = verifier
+        let (low, high) = verifier
             .fetch_watermarks(OUT, part, Duration::from_secs(5))
             .unwrap();
-        assert_eq!(high, 3);
-        total += high;
-    }
-    let deadline = Instant::now() + Duration::from_secs(45);
-    while seen.len() < total as usize {
-        assert!(Instant::now() < deadline);
-        if let Some(message) = verifier.poll(Duration::from_millis(250)) {
-            let message = message.unwrap();
-            let expected = format!("{}:{}", message.partition(), message.offset());
-            assert_eq!(message.payload(), Some(expected.as_bytes()));
-            assert!(seen.insert((message.partition(), message.offset())));
+        assert_eq!((low, high), (0, 3), "partition {part} bounds");
+        let (mut reader, _) = assigned_source(
+            TARGET,
+            "mirrorjam-group-verifier",
+            OUT,
+            Partition::new(part).unwrap(),
+            RecordOffset::new(0).unwrap(),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let mut received = 0;
+        while received < 3 {
+            assert!(
+                Instant::now() < deadline,
+                "partition {part}: received {received}/3; seen {seen:?}"
+            );
+            if let Some(message) = reader.next_record().unwrap() {
+                assert_eq!(message.partition.get(), part);
+                assert_eq!(message.offset.get(), received);
+                let expected = format!("{part}:{received}").into_bytes();
+                assert_eq!(message.payload, Some(expected));
+                assert!(seen.insert((part, received)));
+                received += 1;
+            }
         }
     }
     assert_eq!(seen.len(), 12);
