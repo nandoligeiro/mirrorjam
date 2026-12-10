@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::Read;
 use std::process::ExitCode;
 
-const HELP: &str = "MirrorJam (experimental)\nUsage: mirrorjam [help|version|validate <file>|doctor --config FILE]\nLocal experimental run: mirrorjam run --config FILE --experimental-local --max-records N [--management-port PORT]\nContinuous local experiment: mirrorjam run --config FILE --experimental-local --continuous (stop on stdin input or EOF; append --signals for native Unix signals)";
+const HELP: &str = "MirrorJam (experimental)\nUsage: mirrorjam [help|version|validate <file>|doctor --config FILE]\nLocal experimental run: mirrorjam run --config FILE --experimental-local --max-records N [--management-port PORT]\nContinuous local experiment: mirrorjam run --config FILE --experimental-local --continuous (stop on stdin input or EOF; append --signals [--management-port PORT] for native Unix signals)";
 
 fn load(path: &OsString) -> Result<ValidatedConfig, String> {
     let Ok(file) = File::open(path) else {
@@ -60,6 +60,24 @@ fn execute(args: &[OsString]) -> (ExitCode, String) {
                 Err(error) => (ExitCode::from(2), error),
             }
         }
+        [command, flag, path, local, mode, signals, management, port]
+            if command == "run"
+                && flag == "--config"
+                && local == "--experimental-local"
+                && mode == "--continuous"
+                && signals == "--signals"
+                && management == "--management-port" =>
+        {
+            let result = port
+                .to_str()
+                .and_then(|value| value.parse::<u16>().ok())
+                .ok_or_else(|| "Invalid management port.".to_owned())
+                .and_then(|port| load(path).and_then(|config| run_signals(&config, Some(port))));
+            match result {
+                Ok(()) => (ExitCode::SUCCESS, "Local runtime stopped.".into()),
+                Err(error) => (ExitCode::from(2), error),
+            }
+        }
         [command, flag, path, local, mode, signals]
             if command == "run"
                 && flag == "--config"
@@ -67,7 +85,7 @@ fn execute(args: &[OsString]) -> (ExitCode, String) {
                 && mode == "--continuous"
                 && signals == "--signals" =>
         {
-            match load(path).and_then(|config| run_signals(&config)) {
+            match load(path).and_then(|config| run_signals(&config, None)) {
                 Ok(()) => (ExitCode::SUCCESS, "Local runtime stopped.".into()),
                 Err(error) => (ExitCode::from(2), error),
             }
@@ -89,7 +107,7 @@ fn execute(args: &[OsString]) -> (ExitCode, String) {
                         let _ = send.send(());
                     })
                     .map_err(|_| "Cannot initialize stop control.")?;
-                runtime::continuous(&config, &receive)
+                runtime::continuous(&config, &receive, None)
             }) {
                 Ok(()) => (ExitCode::SUCCESS, "Local runtime stopped.".into()),
                 Err(error) => (ExitCode::from(2), error),
@@ -139,14 +157,14 @@ fn execute(args: &[OsString]) -> (ExitCode, String) {
 }
 
 #[cfg(unix)]
-fn run_signals(config: &ValidatedConfig) -> Result<(), String> {
+fn run_signals(config: &ValidatedConfig, port: Option<u16>) -> Result<(), String> {
     config.experimental_local_flow()?;
     let supervisor = signals::Supervisor::start()?;
-    runtime::continuous(config, supervisor.receiver())
+    runtime::continuous(config, supervisor.receiver(), port)
 }
 
 #[cfg(not(unix))]
-fn run_signals(_config: &ValidatedConfig) -> Result<(), String> {
+fn run_signals(_config: &ValidatedConfig, _port: Option<u16>) -> Result<(), String> {
     Err("Native signal mode requires Unix.".into())
 }
 
