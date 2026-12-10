@@ -361,10 +361,10 @@ fn oversized_flow_halts_without_blocking_healthy_flow() {
     assert_eq!(flows[1].0.stats().checkpointed, 2);
     assert_eq!(flows[0].0.lag(partition).unwrap(), Some(1));
     assert_eq!(flows[1].0.lag(partition).unwrap(), Some(0));
-    for ((_, admin, offsets), (topic, expected)) in flows.iter().zip([
-        ("mirrorjam.large.input", 0),
-        ("mirrorjam.healthy.input", 2),
-    ]) {
+    for ((_, admin, offsets), (topic, expected)) in flows
+        .iter()
+        .zip([("mirrorjam.large.input", 0), ("mirrorjam.healthy.input", 2)])
+    {
         let durable = admin
             .committed_offsets(offsets.clone(), Duration::from_secs(5))
             .unwrap();
