@@ -85,11 +85,26 @@ fn initialize(
     Ok(Engine::new(source, sink, checkpoint, partition, start))
 }
 
-pub fn continuous(config: &ValidatedConfig, stop: &Receiver<()>) -> Result<(), String> {
+pub fn continuous(
+    config: &ValidatedConfig,
+    stop: &Receiver<()>,
+    port: Option<u16>,
+) -> Result<(), String> {
     let flow = config.experimental_local_flow()?;
     let telemetry = Telemetry::default();
+    let _management = if let Some(port) = port {
+        let management = Management::start(port, telemetry.clone())
+            .map_err(|_| "Cannot start management listener.")?;
+        eprintln!("event=management_started address={}", management.address());
+        Some(management)
+    } else {
+        None
+    };
     let mut phase = Lifecycle::Starting;
-    let mut engine = initialize(&flow)?;
+    let mut engine = initialize(&flow).inspect_err(|_| {
+        telemetry.set_phase(Phase::Failed);
+        eprintln!("event=runtime_failed");
+    })?;
     if !stop_requested(stop) {
         phase = phase
             .transition(Event::Ready)
