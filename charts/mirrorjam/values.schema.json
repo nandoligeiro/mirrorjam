@@ -34,13 +34,18 @@
             "IfNotPresent",
             "Always"
           ]
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^$|^sha256:[a-f0-9]{64}$"
         }
       }
     },
     "mode": {
       "enum": [
         "validate",
-        "replicate"
+        "replicate",
+        "standby"
       ]
     },
     "experimentalLocal": {
@@ -133,6 +138,26 @@
             "properties": {
               "acknowledgeHostNetwork": {
                 "const": true
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "standby"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "experimentalLocal": {
+            "properties": {
+              "acknowledgeHostNetwork": {
+                "const": false
               }
             }
           }
