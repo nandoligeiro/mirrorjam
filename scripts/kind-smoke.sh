@@ -16,6 +16,46 @@ if helm template invalid charts/mirrorjam --set experimentalLocal.maxRecords=0 >
   echo "Invalid record limit unexpectedly accepted" >&2
   exit 1
 fi
+if helm template invalid charts/mirrorjam --set mode=standby --set experimentalLocal.acknowledgeHostNetwork=true >/dev/null 2>&1; then
+  echo "Standby must reject host network acknowledgement" >&2
+  exit 1
+fi
+if helm template invalid charts/mirrorjam --set image.digest=sha256:bad >/dev/null 2>&1; then
+  echo "Invalid digest unexpectedly accepted" >&2
+  exit 1
+fi
+digest="sha256:$(printf '%064d' 0)"
+helm template pinned charts/mirrorjam --set mode=standby --set-string image.digest="$digest" | grep -F "mirrorjam@$digest"
+helm --kube-context "$context" install standby charts/mirrorjam --set mode=standby --wait --timeout 5m
+standby_state() {
+  kubectl --context "$context" get deployment standby-mirrorjam -o json | python3 -c '
+import json, sys
+spec = json.load(sys.stdin)["spec"]
+pod = spec["template"]["spec"]
+assert spec["replicas"] == 0
+assert spec["strategy"]["type"] == "Recreate"
+assert not pod["hostNetwork"]
+assert not pod["automountServiceAccountToken"]
+assert pod["securityContext"]["runAsNonRoot"]
+assert pod["containers"][0]["args"] == ["--help"]
+assert pod["containers"][0]["securityContext"]["readOnlyRootFilesystem"]
+assert pod["containers"][0]["resources"]["limits"]["memory"] == sys.argv[1]
+' "$1"
+  kubectl --context "$context" get networkpolicy standby-mirrorjam-standby -o json | python3 -c '
+import json, sys
+spec = json.load(sys.stdin)["spec"]
+assert set(spec["policyTypes"]) == {"Ingress", "Egress"}
+assert not spec.get("ingress")
+assert not spec.get("egress")
+'
+  test -z "$(kubectl --context "$context" get pods,jobs,configmaps -l app.kubernetes.io/instance=standby -o name)"
+}
+standby_state 512Mi
+helm --kube-context "$context" upgrade standby charts/mirrorjam --set mode=standby --set resources.limits.memory=768Mi --wait --timeout 5m
+standby_state 768Mi
+helm --kube-context "$context" rollback standby 1 --wait --timeout 5m
+standby_state 512Mi
+helm --kube-context "$context" uninstall standby --wait
 helm --kube-context "$context" install validate charts/mirrorjam --wait --wait-for-jobs --timeout 5m
 kubectl --context "$context" logs job/validate-mirrorjam
 kubectl --context "$context" apply -f tests/kind/brokers.yaml
