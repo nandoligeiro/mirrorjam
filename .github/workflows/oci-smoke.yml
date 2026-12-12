@@ -33,6 +33,47 @@ jobs:
         run: |
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges mirrorjam:smoke --version
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges -v "$PWD/examples/local-experimental.yaml:/config.yaml:ro" mirrorjam:smoke validate /config.yaml
+      - name: Collect native image and dependency inventory
+        run: |
+          python3 scripts/oci-evidence.py ${{ matrix.arch }} mirrorjam:smoke evidence/inventory.json
+      - name: Generate image SPDX SBOM
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          image: mirrorjam:smoke
+          syft-version: v1.54.0
+          format: spdx-json
+          output-file: evidence/image.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+      - name: Verify SBOM and checksum evidence
+        run: |
+          python3 -c 'import json; d=json.load(open("evidence/image.spdx.json")); assert d["spdxVersion"].startswith("SPDX-"); assert d["packages"]'
+          sha256sum evidence/inventory.json evidence/image.spdx.json > evidence/SHA256SUMS
+      - name: Scan image for vulnerabilities
+        id: scan
+        uses: anchore/scan-action@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2 # v7.4.0
+        with:
+          image: mirrorjam:smoke
+          fail-build: true
+          severity-cutoff: critical
+          only-fixed: false
+          output-format: json
+      - name: Retain vulnerability report
+        if: always() && steps.scan.outputs.json != ''
+        env:
+          SCAN_REPORT: ${{ steps.scan.outputs.json }}
+        run: |
+          cp -- "$SCAN_REPORT" evidence/vulnerabilities.json
+          sha256sum evidence/vulnerabilities.json >> evidence/SHA256SUMS
+      - name: Upload local build evidence
+        if: always() && hashFiles('evidence/inventory.json') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: local-image-evidence-${{ matrix.arch }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
       - name: Start disposable brokers (amd64)
         if: matrix.arch == 'amd64'
         run: docker compose -f spikes/kafka-client/compose.yaml up -d

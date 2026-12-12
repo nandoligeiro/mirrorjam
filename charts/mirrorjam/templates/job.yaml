@@ -1,3 +1,4 @@
+{{- if ne .Values.mode "standby" }}
 {{- if and (eq .Values.mode "replicate") (not .Values.experimentalLocal.acknowledgeHostNetwork) }}
 {{- fail "replicate requires explicit experimentalLocal.acknowledgeHostNetwork=true on an isolated disposable node" }}
 {{- end }}
@@ -33,7 +34,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: mirrorjam
-          image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}
+          image: {{ include "mirrorjam.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- if eq .Values.mode "replicate" }}
           args: ["run", "--config", "/config/mirrorjam.yaml", "--experimental-local", "--max-records", {{ .Values.experimentalLocal.maxRecords | toString | quote }}]
@@ -55,3 +56,4 @@ spec:
         - name: config
           configMap:
             name: {{ include "mirrorjam.fullname" . }}
+{{- end }}
