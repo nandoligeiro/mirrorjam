@@ -33,6 +33,17 @@ jobs:
         run: |
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges mirrorjam:smoke --version
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges -v "$PWD/examples/local-experimental.yaml:/config.yaml:ro" mirrorjam:smoke validate /config.yaml
+      - name: Collect native image and dependency inventory
+        run: |
+          python3 scripts/oci-evidence.py ${{ matrix.arch }} mirrorjam:smoke evidence/inventory.json
+          sha256sum evidence/inventory.json > evidence/SHA256SUMS
+      - name: Upload local build evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: local-image-evidence-${{ matrix.arch }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
       - name: Start disposable brokers (amd64)
         if: matrix.arch == 'amd64'
         run: docker compose -f spikes/kafka-client/compose.yaml up -d
