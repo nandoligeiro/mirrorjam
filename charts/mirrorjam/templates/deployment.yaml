@@ -1,0 +1,60 @@
+{{- if eq .Values.mode "standby" }}
+# This is a distribution scaffold, not an executable replication workload.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "mirrorjam.fullname" . }}
+  labels:
+    app.kubernetes.io/name: mirrorjam
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+spec:
+  replicas: 0
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mirrorjam
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mirrorjam
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    spec:
+      hostNetwork: false
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mirrorjam
+          image: {{ include "mirrorjam.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # Even manual scale-up cannot start replication.
+          args: ["--help"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+{{ toYaml .Values.resources | indent 12 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "mirrorjam.fullname" . }}-standby
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mirrorjam
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  policyTypes: ["Ingress", "Egress"]
+  ingress: []
+  egress: []
+{{- end }}
