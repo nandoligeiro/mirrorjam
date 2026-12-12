@@ -1,6 +1,7 @@
 image:
   repository: mirrorjam
   tag: smoke
+  digest: ""
   pullPolicy: Never
 mode: validate
 experimentalLocal:
