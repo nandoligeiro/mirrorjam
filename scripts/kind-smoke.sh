@@ -34,7 +34,7 @@ spec = json.load(sys.stdin)["spec"]
 pod = spec["template"]["spec"]
 assert spec["replicas"] == 0
 assert spec["strategy"]["type"] == "Recreate"
-assert not pod["hostNetwork"]
+assert pod.get("hostNetwork", False) is False
 assert not pod["automountServiceAccountToken"]
 assert pod["securityContext"]["runAsNonRoot"]
 assert pod["containers"][0]["args"] == ["--help"]
