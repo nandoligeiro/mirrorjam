@@ -393,3 +393,117 @@ fn oversized_flow_halts_without_blocking_healthy_flow() {
         assert_eq!(high, expected);
     }
 }
+
+#[test]
+#[ignore = "requires disposable brokers and a dedicated fencing flow"]
+fn expired_member_cannot_regress_recovered_checkpoint() {
+    use mirrorjam_kafka::group::GroupRuntime;
+    use rdkafka::consumer::CommitMode;
+    use rdkafka::Message;
+
+    const IN: &str = "mirrorjam.fence.input";
+    const OUT: &str = "mirrorjam.fence.output";
+    const G: &str = "mirrorjam-fence-e2e";
+    let partition = Partition::new(0).unwrap();
+    let admin: BaseConsumer = ClientConfig::new()
+        .set("bootstrap.servers", SOURCE)
+        .set("group.id", G)
+        .set("enable.auto.commit", "false")
+        .create()
+        .unwrap();
+    let offsets = |position| {
+        let mut list = TopicPartitionList::new();
+        list.add_partition_offset(IN, 0, Offset::Offset(position))
+            .unwrap();
+        list
+    };
+    let durable = || {
+        admin
+            .committed_offsets(offsets(0), Duration::from_secs(5))
+            .unwrap()
+            .find_partition(IN, 0)
+            .unwrap()
+            .offset()
+    };
+    admin.commit(&offsets(0), CommitMode::Sync).unwrap();
+    let mut seed = KafkaSink::new(SOURCE, IN).unwrap();
+    for (offset, payload) in [(0, b"first".as_slice()), (1, b"second".as_slice())] {
+        seed.deliver(&record(partition, offset, Some(payload.to_vec())))
+            .unwrap();
+    }
+
+    let stale: BaseConsumer = ClientConfig::new()
+        .set("bootstrap.servers", SOURCE)
+        .set("group.id", G)
+        .set("enable.auto.commit", "false")
+        .set("enable.auto.offset.store", "false")
+        .set("auto.offset.reset", "error")
+        .set("max.poll.interval.ms", "6000")
+        .set("session.timeout.ms", "6000")
+        .create()
+        .unwrap();
+    stale.subscribe(&[IN]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        assert!(Instant::now() < deadline);
+        if let Some(message) = stale.poll(Duration::from_millis(250)) {
+            let message = message.unwrap();
+            assert_eq!(message.offset(), 0);
+            assert_eq!(message.payload(), Some(b"first".as_slice()));
+            break;
+        }
+    }
+    // Simulate a confirmed delivery followed by a stalled poll owner.
+    let mut sink = KafkaSink::new(TARGET, OUT).unwrap();
+    sink.deliver(&record(partition, 0, Some(b"first".to_vec())))
+        .unwrap();
+    assert_eq!(durable(), Offset::Offset(0));
+
+    // Do not poll the old consumer. The replacement must recover both records.
+    let mut replacement = GroupRuntime::local(SOURCE, TARGET, G, IN, OUT).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while replacement.stats().checkpointed < 2 {
+        assert!(Instant::now() < deadline);
+        replacement.step().unwrap();
+    }
+    assert_eq!(durable(), Offset::Offset(2));
+    // Attempt the old confirmed position after replacement progress.
+    assert!(stale.commit(&offsets(1), CommitMode::Sync).is_err());
+    assert_eq!(durable(), Offset::Offset(2));
+    drop(stale);
+    drop(replacement);
+
+    let (mut reader, _) = assigned_source(
+        TARGET,
+        "mirrorjam-fence-verifier",
+        OUT,
+        partition,
+        RecordOffset::new(0).unwrap(),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    for expected in [b"first".as_slice(), b"first".as_slice(), b"second".as_slice()] {
+        loop {
+            assert!(Instant::now() < deadline);
+            if let Some(message) = reader.next_record().unwrap() {
+                assert_eq!(message.payload.as_deref(), Some(expected));
+                break;
+            }
+        }
+    }
+    let (_, high) = admin
+        .fetch_watermarks(IN, 0, Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(high, 2);
+    let verifier: BaseConsumer = ClientConfig::new()
+        .set("bootstrap.servers", TARGET)
+        .set("group.id", "mirrorjam-fence-watermark")
+        .create()
+        .unwrap();
+    assert_eq!(
+        verifier
+            .fetch_watermarks(OUT, 0, Duration::from_secs(5))
+            .unwrap(),
+        (0, 3)
+    );
+}
