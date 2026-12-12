@@ -398,8 +398,8 @@ fn oversized_flow_halts_without_blocking_healthy_flow() {
 #[ignore = "requires disposable brokers and a dedicated fencing flow"]
 fn expired_member_cannot_regress_recovered_checkpoint() {
     use mirrorjam_kafka::group::GroupRuntime;
-    use rdkafka::consumer::CommitMode;
     use rdkafka::Message;
+    use rdkafka::consumer::CommitMode;
 
     const IN: &str = "mirrorjam.fence.input";
     const OUT: &str = "mirrorjam.fence.output";
@@ -482,7 +482,11 @@ fn expired_member_cannot_regress_recovered_checkpoint() {
     )
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(45);
-    for expected in [b"first".as_slice(), b"first".as_slice(), b"second".as_slice()] {
+    for expected in [
+        b"first".as_slice(),
+        b"first".as_slice(),
+        b"second".as_slice(),
+    ] {
         loop {
             assert!(Instant::now() < deadline);
             if let Some(message) = reader.next_record().unwrap() {
