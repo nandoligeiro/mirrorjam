@@ -36,7 +36,20 @@ jobs:
       - name: Collect native image and dependency inventory
         run: |
           python3 scripts/oci-evidence.py ${{ matrix.arch }} mirrorjam:smoke evidence/inventory.json
-          sha256sum evidence/inventory.json > evidence/SHA256SUMS
+      - name: Generate image SPDX SBOM
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          image: mirrorjam:smoke
+          syft-version: v1.54.0
+          format: spdx-json
+          output-file: evidence/image.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+          dependency-snapshot: false
+      - name: Verify SBOM and checksum evidence
+        run: |
+          python3 -c 'import json; d=json.load(open("evidence/image.spdx.json")); assert d["spdxVersion"].startswith("SPDX-"); assert d["packages"]'
+          sha256sum evidence/inventory.json evidence/image.spdx.json > evidence/SHA256SUMS
       - name: Upload local build evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
