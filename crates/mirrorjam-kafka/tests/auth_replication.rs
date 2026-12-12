@@ -296,8 +296,7 @@ fn authenticated_subscribed_group() {
     let group = "auth-replication-subscribed";
     let output = "auth.output.subscribed";
     assert!(
-        GroupRuntime::secure_experimental(&source, &target, group, "auth.input", output)
-            .is_err()
+        GroupRuntime::secure_experimental(&source, &target, group, "auth.input", output).is_err()
     );
     let source = source.with_dns_pins(&source_pins);
     let wrong_target = SecureClient::new(
@@ -319,8 +318,7 @@ fn authenticated_subscribed_group() {
             .is_err()
     );
     let mut runtime =
-        GroupRuntime::secure_experimental(&source, &target, group, "auth.input", output)
-            .unwrap();
+        GroupRuntime::secure_experimental(&source, &target, group, "auth.input", output).unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
     while !runtime.step().unwrap() {
         assert!(Instant::now() < deadline);
@@ -330,9 +328,14 @@ fn authenticated_subscribed_group() {
     assert_eq!(runtime.stats().checkpointed, 1);
     assert_eq!(runtime.lag(Partition::new(0).unwrap()).unwrap(), Some(0));
     drop(runtime);
-    let (mut verifier, _, _) =
-        secure_source(&target, "auth-verifier", output, Partition::new(0).unwrap(), true)
-            .unwrap();
+    let (mut verifier, _, _) = secure_source(
+        &target,
+        "auth-verifier",
+        output,
+        Partition::new(0).unwrap(),
+        true,
+    )
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         assert!(Instant::now() < deadline);
