@@ -267,3 +267,79 @@ fn native_egress_delivery() {
         _ => panic!("invalid fixture phase"),
     }
 }
+
+#[test]
+#[ignore = "requires disposable authenticated Kafka brokers and initialized group offsets"]
+fn authenticated_subscribed_group() {
+    use mirrorjam_kafka::DnsPins;
+    use mirrorjam_kafka::group::GroupRuntime;
+
+    let ca = std::env::var("MIRRORJAM_AUTH_CA").unwrap();
+    let cert = std::env::var("MIRRORJAM_AUTH_CERT").unwrap();
+    let key = std::env::var("MIRRORJAM_AUTH_KEY").unwrap();
+    let source_endpoints = vec!["127.0.0.1:39094".into()];
+    let target_endpoints = vec!["127.0.0.1:49094".into()];
+    let source_pins = DnsPins::new(vec![(
+        "127.0.0.1:39094".into(),
+        vec!["127.0.0.1:39094".parse().unwrap()],
+    )])
+    .unwrap();
+    let target_pins = DnsPins::new(vec![(
+        "127.0.0.1:49094".into(),
+        vec!["127.0.0.1:49094".parse().unwrap()],
+    )])
+    .unwrap();
+    let source = source(&ca, &cert, &key).with_allowed_endpoints(&source_endpoints);
+    let target = target(&ca, SaslMechanism::Plain, "MIRRORJAM_AUTH_PASSWORD")
+        .with_allowed_endpoints(&target_endpoints)
+        .with_dns_pins(&target_pins);
+    let group = "auth-replication-subscribed";
+    let output = "auth.output.subscribed";
+    assert!(
+        GroupRuntime::secure_experimental(&source, &target, group, "auth.input", output)
+            .is_err()
+    );
+    let source = source.with_dns_pins(&source_pins);
+    let wrong_target = SecureClient::new(
+        TlsConnection {
+            brokers: "127.0.0.1:49094",
+            ca_file: &ca,
+            expected_cluster_id: "wrong-cluster",
+        },
+        Authentication::Sasl {
+            mechanism: SaslMechanism::Plain,
+            username_env: "MIRRORJAM_AUTH_USER",
+            password_env: "MIRRORJAM_AUTH_PASSWORD",
+        },
+    )
+    .with_allowed_endpoints(&target_endpoints)
+    .with_dns_pins(&target_pins);
+    assert!(
+        GroupRuntime::secure_experimental(&source, &wrong_target, group, "auth.input", output)
+            .is_err()
+    );
+    let mut runtime =
+        GroupRuntime::secure_experimental(&source, &target, group, "auth.input", output)
+            .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !runtime.step().unwrap() {
+        assert!(Instant::now() < deadline);
+    }
+    runtime.revalidate().unwrap();
+    assert_eq!(runtime.stats().delivered, 1);
+    assert_eq!(runtime.stats().checkpointed, 1);
+    assert_eq!(runtime.lag(Partition::new(0).unwrap()).unwrap(), Some(0));
+    drop(runtime);
+    let (mut verifier, _, _) =
+        secure_source(&target, "auth-verifier", output, Partition::new(0).unwrap(), true)
+            .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(Instant::now() < deadline);
+        if let Some(record) = verifier.next_record().unwrap() {
+            assert_eq!(record.offset.get(), 0);
+            assert_eq!(record.payload.as_deref(), Some(&b"auth-fixture"[..]));
+            break;
+        }
+    }
+}
