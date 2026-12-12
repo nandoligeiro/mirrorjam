@@ -1,5 +1,6 @@
-//! Experimental group poll owner, restricted to disposable loopback brokers.
-use crate::{KafkaSink, consumer_config};
+//! Experimental group poll owner for isolated integration fixtures.
+use crate::authentication::BoundTrust;
+use crate::{KafkaSink, SecureClient, consumer_config};
 use mirrorjam_core::{Partition, RecordOffset};
 use mirrorjam_engine::ownership::Ownership;
 use mirrorjam_engine::resilience::{Budget, Operation, durable_lag, record_bytes, retry_delay};
@@ -7,7 +8,7 @@ use mirrorjam_engine::{Header, PortError, Record, RecordSink};
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer, ConsumerContext, Rebalance};
 use rdkafka::message::Headers;
 use rdkafka::producer::Producer;
-use rdkafka::{ClientContext, Message, Offset, TopicPartitionList};
+use rdkafka::{ClientConfig, ClientContext, Message, Offset, TopicPartitionList};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -25,10 +26,11 @@ impl ConsumerContext for Context {
 }
 
 /// One synchronous poll owner, one record globally in flight in this slice.
-/// No remote runtime or parallel worker dispatch.
+/// No production remote runtime or parallel worker dispatch.
 pub struct GroupRuntime {
     consumer: BaseConsumer<Context>,
     sink: KafkaSink,
+    source_trust: Option<BoundTrust>,
     topic: String,
     ownership: Ownership,
     revision: Option<u64>,
@@ -91,20 +93,42 @@ impl GroupRuntime {
         if source == target || !loopback(source) || !loopback(target) {
             return Err(PortError::Rejected);
         }
-        let mut config = consumer_config(source, group);
-        config
-            .set("partition.assignment.strategy", "range")
-            .set("max.poll.interval.ms", "300000")
-            .set("queued.max.messages.kbytes", "16384")
-            .set("queued.min.messages", "1")
-            .set("fetch.max.bytes", "8388608")
-            .set("max.partition.fetch.bytes", "4194304");
-        let consumer: BaseConsumer<Context> = config
-            .create_with_context(Context::default())
-            .map_err(|_| PortError::Rejected)?;
-        // The caller must initialize all source partition checkpoints explicitly.
-        // No automatic reset when offsets are missing or expired.
+        let consumer = group_consumer(consumer_config(source, group))?;
         let sink = KafkaSink::new(target, output)?;
+        Self::assemble(consumer, sink, None, input, output)
+    }
+
+    /// Authenticated integration adapter only. External socket-level egress
+    /// enforcement is an operator prerequisite, not provided by this method.
+    /// Both groups require explicitly initialized durable source offsets.
+    pub fn secure_experimental(
+        source: &SecureClient<'_>,
+        target: &SecureClient<'_>,
+        group: &str,
+        input: &str,
+        output: &str,
+    ) -> Result<Self, PortError> {
+        source.require_group_policy()?;
+        target.require_group_policy()?;
+        if source.cluster_id() == target.cluster_id() {
+            return Err(PortError::Rejected);
+        }
+        let mut config = consumer_config(source.brokers(), group);
+        source.apply(&mut config)?;
+        let consumer = group_consumer(config)?;
+        source.verify(consumer.client())?;
+        let sink = KafkaSink::from_config(target.brokers(), output, Some(target))?;
+        Self::assemble(consumer, sink, Some(source.bound_trust()), input, output)
+    }
+
+    fn assemble(
+        consumer: BaseConsumer<Context>,
+        sink: KafkaSink,
+        source_trust: Option<BoundTrust>,
+        input: &str,
+        output: &str,
+    ) -> Result<Self, PortError> {
+        // Missing or expired durable positions never cause an automatic reset.
         let input_count = retry_read(|| partition_count(consumer.client(), input))?;
         let output_count = retry_read(|| partition_count(sink.producer.client(), output))?;
         if input_count != output_count {
@@ -116,6 +140,7 @@ impl GroupRuntime {
         Ok(Self {
             consumer,
             sink,
+            source_trust,
             topic: input.into(),
             ownership: Ownership::default(),
             revision: None,
@@ -169,7 +194,28 @@ impl GroupRuntime {
         result
     }
 
+    /// Explicit same-client trust check. A failed check halts the entire flow.
+    pub fn revalidate(&mut self) -> Result<(), PortError> {
+        if self.halted {
+            return Err(PortError::Rejected);
+        }
+        let result = self
+            .source_trust
+            .as_ref()
+            .ok_or(PortError::Rejected)
+            .and_then(|trust| trust.verify(self.consumer.client()))
+            .and_then(|()| self.sink.revalidate());
+        if result.is_err() {
+            self.halted = true;
+            self.ownership.revoke();
+        }
+        result
+    }
+
     fn replicate(&mut self) -> Result<bool, PortError> {
+        if self.source_trust.is_some() {
+            self.revalidate()?;
+        }
         let message = self.consumer.poll(Duration::from_millis(250));
         let revision = self.consumer.context().revision.load(Ordering::SeqCst);
         if self.revision != Some(revision) {
@@ -235,6 +281,9 @@ impl GroupRuntime {
         self.stats.delivered = self.stats.delivered.saturating_add(1);
         let elapsed = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
         self.stats.confirmation_micros = self.stats.confirmation_micros.saturating_add(elapsed);
+        if let Some(trust) = &self.source_trust {
+            trust.verify(self.consumer.client())?;
+        }
         if self.consumer.assignment_lost()
             || self.consumer.context().revision.load(Ordering::SeqCst) != revision
         {
@@ -264,10 +313,10 @@ impl GroupRuntime {
         if assignment.count() == 0 {
             return Ok(Vec::new());
         }
-        let timeout = Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         let offsets = self
             .consumer
-            .committed_offsets(assignment.clone(), timeout)
+            .committed_offsets(assignment.clone(), remaining(deadline)?)
             .map_err(|_| PortError::Unavailable)?;
         let mut positions = Vec::new();
         for entry in assignment.elements() {
@@ -283,7 +332,7 @@ impl GroupRuntime {
             };
             let (low, high) = self
                 .consumer
-                .fetch_watermarks(&self.topic, partition.get(), timeout)
+                .fetch_watermarks(&self.topic, partition.get(), remaining(deadline)?)
                 .map_err(|_| PortError::Unavailable)?;
             if offset < low || offset > high {
                 return Err(PortError::Rejected);
@@ -295,6 +344,27 @@ impl GroupRuntime {
         }
         Ok(positions)
     }
+}
+
+fn group_consumer(mut config: ClientConfig) -> Result<BaseConsumer<Context>, PortError> {
+    config
+        .set("partition.assignment.strategy", "range")
+        .set("max.poll.interval.ms", "300000")
+        .set("queued.max.messages.kbytes", "16384")
+        .set("queued.min.messages", "1")
+        .set("fetch.max.bytes", "8388608")
+        .set("max.partition.fetch.bytes", "4194304");
+    config
+        .create_with_context(Context::default())
+        .map_err(|_| PortError::Rejected)
+}
+
+fn remaining(deadline: Instant) -> Result<Duration, PortError> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|duration| !duration.is_zero())
+        .map(|duration| duration.min(Duration::from_secs(5)))
+        .ok_or(PortError::Unavailable)
 }
 
 // Startup metadata only: no message admitted, no offset written.
