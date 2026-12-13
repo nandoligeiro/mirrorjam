@@ -112,3 +112,58 @@ jobs:
       - name: Cleanup
         if: always()
         run: docker compose -f spikes/kafka-client/compose.yaml down -v
+
+  compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - source: '3.9.1'
+            target: '3.9.1'
+          - source: '3.9.1'
+            target: '4.0.2'
+          - source: '4.0.2'
+            target: '3.9.1'
+    env:
+      MIRRORJAM_SOURCE_IMAGE: apache/kafka:${{ matrix.source }}
+      MIRRORJAM_TARGET_IMAGE: apache/kafka:${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Native dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libssl-dev
+      - name: Compile locked integration test
+        run: cargo test --locked -p mirrorjam-kafka --test replication --no-run
+      - name: Start version-specific disposable brokers
+        run: docker compose -f spikes/kafka-client/compose.yaml up -d
+      - name: Provision and record broker image identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          for side in source target; do
+            port=19092
+            topic=mirrorjam.input
+            image="$MIRRORJAM_SOURCE_IMAGE"
+            if [[ "$side" == target ]]; then
+              port=29092
+              topic=mirrorjam.output
+              image="$MIRRORJAM_TARGET_IMAGE"
+            fi
+            container=$(docker compose -f spikes/kafka-client/compose.yaml ps -q "$side")
+            test "$(docker inspect --format '{{.Config.Image}}' "$container")" = "$image"
+            docker inspect --format '{{.Image}}' "$container"
+            timeout 120 bash -c 'until docker run --rm --network host "$1" /opt/kafka/bin/kafka-topics.sh --bootstrap-server "127.0.0.1:$2" --list; do sleep 2; done' _ "$image" "$port"
+            docker run --rm --network host "$image" /opt/kafka/bin/kafka-topics.sh --bootstrap-server "127.0.0.1:$port" --create --topic "$topic" --partitions 1 --replication-factor 1 --config retention.ms=-1 --config retention.bytes=-1
+            timeout 90 bash -c 'until docker run --rm --network host "$1" /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server "127.0.0.1:$2" --describe --group mirrorjam-readiness; do sleep 2; done' _ "$image" "$port"
+          done
+      - name: Binary fidelity and durable restart across versions
+        run: timeout 180 cargo test --locked -p mirrorjam-kafka --test replication -- --ignored --exact replicates_binary_empty_and_tombstone_records_and_resumes
+      - name: Broker diagnostics
+        if: failure()
+        run: docker compose -f spikes/kafka-client/compose.yaml logs --tail=100
+      - name: Cleanup
+        if: always()
+        run: docker compose -f spikes/kafka-client/compose.yaml down -v
