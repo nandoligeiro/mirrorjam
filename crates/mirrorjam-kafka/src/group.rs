@@ -6,20 +6,48 @@ use mirrorjam_engine::ownership::Ownership;
 use mirrorjam_engine::resilience::{Budget, Operation, durable_lag, record_bytes, retry_delay};
 use mirrorjam_engine::{Header, PortError, Record, RecordSink};
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer, ConsumerContext, Rebalance};
+use rdkafka::error::KafkaResult;
 use rdkafka::message::Headers;
 use rdkafka::producer::Producer;
 use rdkafka::{ClientConfig, ClientContext, Message, Offset, TopicPartitionList};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
+struct CommitObservation {
+    expected: Option<(String, i32, i64)>,
+    result: Option<bool>,
+}
+
+impl CommitObservation {
+    fn observe(&mut self, result: KafkaResult<()>, offsets: &TopicPartitionList) {
+        if let Some((topic, partition, next)) = &self.expected {
+            let matched = offsets.count() == 1
+                && offsets.find_partition(topic, *partition).is_some_and(|entry| {
+                    entry.offset() == Offset::Offset(*next) && entry.error().is_ok()
+                });
+            self.result = Some(result.is_ok() && matched);
+        }
+    }
+}
+
+#[derive(Default)]
 struct Context {
     revision: AtomicU64,
+    commit: Mutex<CommitObservation>,
 }
 
 impl ClientContext for Context {}
 
 impl ConsumerContext for Context {
+    fn commit_callback(&self, result: KafkaResult<()>, offsets: &TopicPartitionList) {
+        if let Ok(mut observation) = self.commit.lock() {
+            observation.observe(result, offsets);
+        }
+    }
+
     fn pre_rebalance(&self, _consumer: &BaseConsumer<Self>, _rebalance: &Rebalance<'_>) {
         self.revision.fetch_add(1, Ordering::SeqCst);
     }
@@ -291,13 +319,7 @@ impl GroupRuntime {
         }
         self.ownership.delivered(ticket)?;
         self.ownership.commit(ticket, |partition, next| {
-            let mut offsets = TopicPartitionList::new();
-            offsets
-                .add_partition_offset(&self.topic, partition.get(), Offset::Offset(next))
-                .map_err(|_| PortError::Rejected)?;
-            self.consumer
-                .commit(&offsets, CommitMode::Sync)
-                .map_err(|_| PortError::Ambiguous)
+            bounded_commit(&self.consumer, &self.topic, partition, next, revision)
         })?;
         self.stats.checkpointed = self.stats.checkpointed.saturating_add(1);
         Ok(true)
@@ -344,6 +366,90 @@ impl GroupRuntime {
         }
         Ok(positions)
     }
+}
+
+// One outstanding commit; after ambiguity the caller permanently halts this owner.
+// Pause intake while observing callbacks. Any already-buffered records returned
+// by poll are rewound before resuming, never silently skipped.
+fn bounded_commit(
+    consumer: &BaseConsumer<Context>,
+    topic: &str,
+    partition: Partition,
+    next: i64,
+    revision: u64,
+) -> Result<(), PortError> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let current = || {
+        !consumer.assignment_lost()
+            && consumer.context().revision.load(Ordering::SeqCst) == revision
+    };
+    let assignment = consumer.assignment().map_err(|_| PortError::Ambiguous)?;
+    if !current() || assignment.count() > 256 || assignment.find_partition(topic, partition.get()).is_none() {
+        return Err(PortError::Ambiguous);
+    }
+    consumer.pause(&assignment).map_err(|_| PortError::Ambiguous)?;
+    let mut offsets = TopicPartitionList::new();
+    offsets
+        .add_partition_offset(topic, partition.get(), Offset::Offset(next))
+        .map_err(|_| PortError::Rejected)?;
+    let state = &consumer.context().commit;
+    {
+        let mut observation = state.lock().map_err(|_| PortError::Ambiguous)?;
+        *observation = CommitObservation {
+            expected: Some((topic.into(), partition.get(), next)),
+            result: None,
+        };
+    }
+    let result = (|| {
+        if !current() {
+            return Err(PortError::Ambiguous);
+        }
+        consumer.commit(&offsets, CommitMode::Async).map_err(|_| PortError::Ambiguous)?;
+        let mut rewind = BTreeMap::<i32, i64>::new();
+        loop {
+            if !current() || Instant::now() >= deadline {
+                return Err(PortError::Ambiguous);
+            }
+            if let Some(message) = consumer.poll(Duration::from_millis(10)) {
+                let message = message.map_err(|_| PortError::Ambiguous)?;
+                if message.topic() != topic
+                    || message.offset() < 0
+                    || assignment.find_partition(topic, message.partition()).is_none()
+                    || (message.partition() == partition.get() && message.offset() < next)
+                {
+                    return Err(PortError::Ambiguous);
+                }
+                rewind.entry(message.partition()).and_modify(|old| {
+                    *old = (*old).min(message.offset());
+                }).or_insert(message.offset());
+            }
+            if !current() || Instant::now() >= deadline {
+                return Err(PortError::Ambiguous);
+            }
+            match state.lock().map_err(|_| PortError::Ambiguous)?.result {
+                Some(true) => break,
+                Some(false) => return Err(PortError::Ambiguous),
+                None => {}
+            }
+        }
+        for (partition, offset) in rewind {
+            if !current() {
+                return Err(PortError::Ambiguous);
+            }
+            consumer.seek(topic, partition, Offset::Offset(offset), remaining(deadline)?)
+                .map_err(|_| PortError::Ambiguous)?;
+        }
+        if !current() || Instant::now() >= deadline {
+            return Err(PortError::Ambiguous);
+        }
+        consumer.resume(&assignment).map_err(|_| PortError::Ambiguous)?;
+        if !current() || Instant::now() >= deadline {
+            return Err(PortError::Ambiguous);
+        }
+        Ok(())
+    })();
+    *state.lock().map_err(|_| PortError::Ambiguous)? = CommitObservation::default();
+    result
 }
 
 fn group_consumer(mut config: ClientConfig) -> Result<BaseConsumer<Context>, PortError> {
