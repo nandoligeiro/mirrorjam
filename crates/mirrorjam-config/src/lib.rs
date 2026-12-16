@@ -141,6 +141,15 @@ pub struct SecureConnection<'a> {
     pub security: &'a Security,
 }
 
+/// Single authenticated flow projection; durable offsets must already exist.
+pub struct SecureFlow<'a> {
+    pub source: SecureConnection<'a>,
+    pub target: SecureConnection<'a>,
+    pub source_topic: &'a str,
+    pub target_topic: &'a str,
+    pub consumer_group: &'a str,
+}
+
 /// Restricted projection for the disposable local runtime.
 pub struct LocalFlow<'a> {
     pub source_brokers: String,
@@ -182,6 +191,35 @@ impl ValidatedConfig {
                 })
             })
             .collect()
+    }
+
+    pub fn experimental_secure_flow(&self) -> Result<SecureFlow<'_>, ConfigError> {
+        let [flow] = self.0.flows.as_slice() else {
+            return Err(ConfigError::InvalidFlow);
+        };
+        let [first, second]: [SecureConnection<'_>; 2] = self
+            .secure_connections()?
+            .try_into()
+            .map_err(|_| ConfigError::InvalidFlow)?;
+        let (source, target) = if first.name == flow.source.cluster {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        if source.name != flow.source.cluster
+            || target.name != flow.target.cluster
+            || source.allowed_endpoints.is_none()
+            || target.allowed_endpoints.is_none()
+        {
+            return Err(ConfigError::InvalidCluster);
+        }
+        Ok(SecureFlow {
+            source,
+            target,
+            source_topic: &flow.source.topic,
+            target_topic: &flow.target.topic,
+            consumer_group: &flow.consumer_group,
+        })
     }
 
     pub fn experimental_local_flow(&self) -> Result<LocalFlow<'_>, &'static str> {
