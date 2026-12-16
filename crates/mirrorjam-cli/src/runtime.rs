@@ -142,10 +142,7 @@ fn stop_requested(stop: &Receiver<()>) -> bool {
 }
 
 #[cfg(unix)]
-pub fn secure_continuous(
-    config: &ValidatedConfig,
-    stop: &Receiver<()>,
-) -> Result<(), String> {
+pub fn secure_continuous(config: &ValidatedConfig, stop: &Receiver<()>) -> Result<(), String> {
     let flow = config
         .experimental_secure_flow()
         .map_err(|error| error.to_string())?;
@@ -161,7 +158,10 @@ pub fn secure_continuous(
         }
     };
     eprintln!("event=secure_runtime_draining");
-    eprintln!("event=secure_runtime_metrics\n{}", runtime.stats().metrics());
+    eprintln!(
+        "event=secure_runtime_metrics\n{}",
+        runtime.stats().metrics()
+    );
     drop(runtime);
     if result.is_ok() {
         eprintln!("event=secure_runtime_stopped");
