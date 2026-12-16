@@ -52,7 +52,7 @@ jobs:
       - name: Oversize admission and flow isolation
         run: timeout 240 cargo test --locked -p mirrorjam-kafka --test replication -- --ignored --exact oversized_flow_halts_without_blocking_healthy_flow
       - name: Expired member fencing and replay
-        run: timeout 240 cargo test --locked -p mirrorjam-kafka --test replication -- --ignored --exact expired_member_cannot_regress_recovered_checkpoint
+        run: timeout 240 cargo test --locked -p mirrorjam-kafka --test replication -- --ignored --exact expired_member_cannot_regress_recovered_checkpoint --nocapture
       - name: Build CLI
         run: cargo build --locked -p mirrorjam-cli
       - name: Provision separate CLI topics and seed
