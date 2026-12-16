@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Validate staging from a trusted successful main workflow, before registry writes."""
+import argparse
 import hashlib
 import json
 import pathlib
 import re
 import subprocess
-import sys
 
 
 def require(condition, reason):
@@ -28,7 +28,13 @@ def verify_checksums(directory, expected):
 
 
 def main():
-    directory, commit, arch = sys.argv[1:]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('directory')
+    parser.add_argument('commit')
+    parser.add_argument('arch')
+    parser.add_argument('--round-trip-only', action='store_true', help='CI integrity check, never release authorization')
+    args = parser.parse_args()
+    directory, commit, arch = args.directory, args.commit, args.arch
     directory = pathlib.Path(directory)
     require(re.fullmatch(r"[a-f0-9]{40}", commit), "invalid source SHA")
     require(arch in {"amd64", "arm64"}, "invalid architecture")
@@ -52,14 +58,18 @@ def main():
     require(isinstance(scan["matches"], list), "invalid scan")
     for match in scan["matches"]:
         severity = match["vulnerability"]["severity"].lower()
-        require(severity in {"negligible", "low", "medium", "high"}, "critical or unclassified finding")
+        require(severity in {"negligible", "low", "medium", "high", "critical", "unknown"}, "invalid severity")
+        require(severity != "critical", "critical finding")
+        if severity in {"unknown", "high"}:
+            print("RELEASE_BLOCKER", match["vulnerability"]["id"], severity)
+            require(args.round_trip_only, "unresolved high or unknown finding")
     subprocess.run(["docker", "load", "-i", str(directory / "image.tar.gz")], check=True)
     info = json.loads(subprocess.check_output(["docker", "image", "inspect", "mirrorjam:smoke"]))[0]
     require(info["Id"] == image_id, "loaded image mismatch")
     require(info["Architecture"] == arch and info["Os"] == "linux", "loaded platform mismatch")
     require(info["Config"]["User"] == "10001:10001", "unexpected runtime user")
     require(info["RootFS"]["Layers"] == inventory["rootfs_layers"], "layer mismatch")
-    print("STAGING_VERIFIED", commit, arch, image_id)
+    print("ROUND_TRIP_VERIFIED" if args.round_trip_only else "STAGING_VERIFIED", commit, arch, image_id)
 
 
 if __name__ == "__main__":
