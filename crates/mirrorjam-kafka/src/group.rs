@@ -25,9 +25,11 @@ impl CommitObservation {
     fn observe(&mut self, result: KafkaResult<()>, offsets: &TopicPartitionList) {
         if let Some((topic, partition, next)) = &self.expected {
             let matched = offsets.count() == 1
-                && offsets.find_partition(topic, *partition).is_some_and(|entry| {
-                    entry.offset() == Offset::Offset(*next) && entry.error().is_ok()
-                });
+                && offsets
+                    .find_partition(topic, *partition)
+                    .is_some_and(|entry| {
+                        entry.offset() == Offset::Offset(*next) && entry.error().is_ok()
+                    });
             self.result = Some(result.is_ok() && matched);
         }
     }
@@ -384,10 +386,15 @@ fn bounded_commit(
             && consumer.context().revision.load(Ordering::SeqCst) == revision
     };
     let assignment = consumer.assignment().map_err(|_| PortError::Ambiguous)?;
-    if !current() || assignment.count() > 256 || assignment.find_partition(topic, partition.get()).is_none() {
+    if !current()
+        || assignment.count() > 256
+        || assignment.find_partition(topic, partition.get()).is_none()
+    {
         return Err(PortError::Ambiguous);
     }
-    consumer.pause(&assignment).map_err(|_| PortError::Ambiguous)?;
+    consumer
+        .pause(&assignment)
+        .map_err(|_| PortError::Ambiguous)?;
     let mut offsets = TopicPartitionList::new();
     offsets
         .add_partition_offset(topic, partition.get(), Offset::Offset(next))
@@ -404,7 +411,9 @@ fn bounded_commit(
         if !current() {
             return Err(PortError::Ambiguous);
         }
-        consumer.commit(&offsets, CommitMode::Async).map_err(|_| PortError::Ambiguous)?;
+        consumer
+            .commit(&offsets, CommitMode::Async)
+            .map_err(|_| PortError::Ambiguous)?;
         let mut rewind = BTreeMap::<i32, i64>::new();
         loop {
             if !current() || Instant::now() >= deadline {
@@ -414,14 +423,19 @@ fn bounded_commit(
                 let message = message.map_err(|_| PortError::Ambiguous)?;
                 if message.topic() != topic
                     || message.offset() < 0
-                    || assignment.find_partition(topic, message.partition()).is_none()
+                    || assignment
+                        .find_partition(topic, message.partition())
+                        .is_none()
                     || (message.partition() == partition.get() && message.offset() < next)
                 {
                     return Err(PortError::Ambiguous);
                 }
-                rewind.entry(message.partition()).and_modify(|old| {
-                    *old = (*old).min(message.offset());
-                }).or_insert(message.offset());
+                rewind
+                    .entry(message.partition())
+                    .and_modify(|old| {
+                        *old = (*old).min(message.offset());
+                    })
+                    .or_insert(message.offset());
             }
             if !current() || Instant::now() >= deadline {
                 return Err(PortError::Ambiguous);
@@ -436,13 +450,21 @@ fn bounded_commit(
             if !current() {
                 return Err(PortError::Ambiguous);
             }
-            consumer.seek(topic, partition, Offset::Offset(offset), remaining(deadline)?)
+            consumer
+                .seek(
+                    topic,
+                    partition,
+                    Offset::Offset(offset),
+                    remaining(deadline)?,
+                )
                 .map_err(|_| PortError::Ambiguous)?;
         }
         if !current() || Instant::now() >= deadline {
             return Err(PortError::Ambiguous);
         }
-        consumer.resume(&assignment).map_err(|_| PortError::Ambiguous)?;
+        consumer
+            .resume(&assignment)
+            .map_err(|_| PortError::Ambiguous)?;
         if !current() || Instant::now() >= deadline {
             return Err(PortError::Ambiguous);
         }
