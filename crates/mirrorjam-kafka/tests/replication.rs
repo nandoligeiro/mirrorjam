@@ -444,6 +444,10 @@ fn expired_member_cannot_regress_recovered_checkpoint() {
         .set("socket.timeout.ms", "5000")
         .create()
         .unwrap();
+    // The expired native consumer can block indefinitely during destruction.
+    // This fixture runs in a dedicated, externally bounded test process.
+    // Retain its native resources until process exit, including on assertion failure.
+    let stale = std::mem::ManuallyDrop::new(stale);
     stale.subscribe(&[IN]).unwrap();
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
@@ -500,8 +504,7 @@ fn expired_member_cannot_regress_recovered_checkpoint() {
     eprintln!("FENCE: {rejection}");
     assert_eq!(durable(), Offset::Offset(2));
     drop(replacement);
-    drop(stale);
-    eprintln!("FENCE: consumers closed");
+    eprintln!("FENCE: replacement closed; expired client retained until process exit");
 
     let (mut reader, _) = assigned_source(
         TARGET,
