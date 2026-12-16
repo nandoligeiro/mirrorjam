@@ -24,4 +24,11 @@ Standby chart upgrades and rollback verify Kubernetes manifest behavior only. Ac
 Fail closed on missing evidence, unverifiable signature, mismatched digest, incompatible version or failed smoke test. Do not repoint an existing version tag. Quarantine suspect artifacts; document an approved remediation or rollback to a separately verified digest.
 
 ## Implementation status
-Native OCI smoke workflow and local Helm package exist. Registry publication, SBOM generation, vulnerability gate, signature and provenance tooling, digest-pinned base images and active upgrade evidence are outstanding. This contract does not create or publish those artifacts.
+Native OCI smoke, SPDX SBOM, critical vulnerability gate and local Helm package exist. H7 adds main-only staged image archives, checksum and identity verification, and a manual read-only release preflight. These additions require successful integrated CI and a successful main preflight before use. The PR does not authorize publication.
+
+## Release stop conditions
+- Do not grant registry write permissions until the exact tested image round trip and trusted main-run verification succeed.
+- Review every high finding with a documented disposition; unclassified and critical findings block staging verification.
+- Pin base image digests and record build materials before claiming build provenance.
+- Publish only after explicit maintainer approval; verify the resulting per-platform manifests and OCI index against staged image identities. Sign the immutable index and verify signer identity and provenance before making a version available. Do not substitute a release-workflow signature for build provenance.
+- The current chart remains standby only. Do not market it as production-ready replication.
