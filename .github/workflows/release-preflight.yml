@@ -49,21 +49,32 @@ jobs:
                       and r["conclusion"] == "success"
                       and r["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"])
           assert approved(run) and run["path"].split("@")[0] == ".github/workflows/oci-smoke.yml"
+          # Repository-specific immutable workflow identities, not display names.
           required = {
-              "Product end-to-end replication", "Reliability recovery spike",
-              "Kafka client spike", "Product TLS integration",
-              "Product authentication integration", "Helm and Kind smoke",
-              "OCI image smoke", "Assessment spikes", "Increment CI",
-              "Rebalance spike", "Security and native build spike",
+              442316205: "Product end-to-end replication",
+              442072001: "Reliability recovery spike",
+              441984340: "Kafka client spike",
+              442569215: "Product TLS integration",
+              443135226: "Product authentication integration",
+              442408838: "Helm and Kind smoke",
+              442402840: "OCI image smoke",
+              441980688: "Assessment spikes",
+              441967065: "Increment CI",
+              442170882: "Rebalance spike",
+              442188252: "Security and native build spike",
           }
           latest = {}
           for line in open("runs.jsonl"):
               r = json.loads(line)
-              if r["name"] in required and r["id"] > latest.get(r["name"], {}).get("id", 0):
-                  latest[r["name"]] = r
-          assert set(latest) == required
+              identity = r["workflow_id"]
+              if identity in required:
+                  assert r["name"] == required[identity]
+                  if r["id"] > latest.get(identity, {}).get("id", 0):
+                      latest[identity] = r
+          assert set(latest) == set(required)
           assert all(approved(r) for r in latest.values())
-          assert latest["OCI image smoke"]["id"] == run["id"]
+          assert run["workflow_id"] == 442402840
+          assert latest[442402840]["id"] == run["id"]
           PY
       - name: Download and verify both tested native images
         shell: bash
