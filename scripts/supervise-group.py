@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Experimental group-worker supervisor; not a production activation command."""
+import argparse
 import os
 import signal
 import subprocess
 import time
+import sys
 
 
 def supervise(command, grace=20, *, ready=None):
@@ -62,3 +64,20 @@ def supervise(command, grace=20, *, ready=None):
                 pass
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", default="target/debug/mirrorjam")
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--ack-external-egress", action="store_true", required=True)
+    args = parser.parse_args()
+    return supervise([
+        args.binary, "run", "--config", args.config,
+        "--experimental-secure", "--continuous", "--signals",
+        "--ack-external-egress",
+    ])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
