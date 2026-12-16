@@ -93,7 +93,7 @@ kafka() {
 kafka source topics --create --topic auth.input --partitions 1 --replication-factor 1
 kafka source acls --add --allow-principal User:CN=mirrorjam-client --operation Read --topic auth.input
 kafka source acls --add --allow-principal User:CN=mirrorjam-client --operation Read --group auth-replication- --resource-pattern-type prefixed
-for topic in auth.output.0 auth.output.1 auth.output.2 auth.output.rotation auth.output.egress auth.output.subscribed auth.denied; do
+for topic in auth.output.0 auth.output.1 auth.output.2 auth.output.rotation auth.output.egress auth.output.subscribed auth.output.worker auth.denied; do
   kafka target topics --create --topic "$topic" --partitions 1 --replication-factor 1
 done
 for mechanism in SCRAM-SHA-256 SCRAM-SHA-512; do
@@ -147,6 +147,62 @@ test "$result" -eq 0
 kafka source consumer-groups --describe --group auth-replication-subscribed | awk '$2 == "auth.input" && $3 == 0 && $4 == 1 { found=1 } END { exit !found }'
 kafka target get-offsets --topic auth.output.subscribed --time -1 | grep -Fx 'auth.output.subscribed:0:1'
 echo 'SECURE_GROUP_VERIFIED: authenticated subscription, payload and durable checkpoint'
+
+# Supervised authenticated CLI: start, checkpoint, stop, restart.
+kafka source consumer-groups --group auth-replication-worker --topic auth.input:0 --reset-offsets --to-offset 0 --execute
+cargo build --locked -p mirrorjam-cli
+cat >"$work/worker.yaml" <<EOF
+apiVersion: mirrorjam.io/v1alpha2
+clusters:
+  - name: source
+    bootstrapServers: ["127.0.0.1:39094"]
+    allowedEndpoints: ["127.0.0.1:39094"]
+    dnsPins: [{endpoint: "127.0.0.1:39094", addresses: ["127.0.0.1:39094"]}]
+    expectedClusterId: MkU3OEVBNTcwNTJENDM2Qk
+    security:
+      protocol: mtls
+      caFile: "$work/ca.pem"
+      certificateFile: "$work/client.pem"
+      keyFile: "$work/client.key"
+  - name: target
+    bootstrapServers: ["127.0.0.1:49094"]
+    allowedEndpoints: ["127.0.0.1:49094"]
+    dnsPins: [{endpoint: "127.0.0.1:49094", addresses: ["127.0.0.1:49094"]}]
+    expectedClusterId: NDU3OEVBNTcwNTJENDM2Qk
+    security:
+      protocol: sasl-plain-tls
+      caFile: "$work/ca.pem"
+      usernameEnv: MIRRORJAM_AUTH_USER
+      passwordEnv: MIRRORJAM_AUTH_PASSWORD
+flows:
+  - name: worker
+    source: {cluster: source, topic: auth.input}
+    target: {cluster: target, topic: auth.output.worker}
+    consumerGroup: auth-replication-worker
+    offsetReset: earliest
+EOF
+# The fixture uses disposable loopback brokers. This acknowledgement is not
+# evidence of production network-policy enforcement.
+for session in first resumed; do
+  result=0
+  python3 scripts/supervise-group.py --config "$work/worker.yaml" --ack-external-egress >"$work/worker.log" 2>&1 &
+  worker_pid=$!
+  # Stop and reap the supervisor even when the independent broker oracle fails.
+  timeout 90 bash -c 'until docker exec "$1" /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server 127.0.0.1:9092 --describe --group auth-replication-worker 2>/dev/null | awk '\''$2 == "auth.input" && $3 == 0 && $4 == 1 { found=1 } END { exit !found }'\''; do kill -0 "$2" || exit 1; sleep 1; done' _ "$prefix-source" "$worker_pid" || result=$?
+  kill -TERM "$worker_pid" 2>/dev/null || true
+  status=0
+  wait "$worker_pid" || status=$?
+  if grep -Fq -e "$password" -e "$wrong_password" -e "$storepass" "$work/worker.log"; then
+    echo 'Credential canary found in worker output' >&2
+    exit 1
+  fi
+  cat "$work/worker.log"
+  test "$result" -eq 0
+  test "$status" -eq 0
+  grep -Fx 'event=secure_runtime_stopped' "$work/worker.log"
+  kafka target get-offsets --topic auth.output.worker --time -1 | grep -Fx 'auth.output.worker:0:1'
+done
+echo 'SECURE_WORKER_VERIFIED: supervised shutdown and restart without duplicate delivery'
 
 # Rotation scenario: fresh clients only, no overlapping ownership.
 printf '%s' mirrorjam >"$work/rotation-user"
