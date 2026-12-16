@@ -399,6 +399,18 @@ fn oversized_flow_halts_without_blocking_healthy_flow() {
 fn expired_member_cannot_regress_recovered_checkpoint() {
     use mirrorjam_kafka::group::GroupRuntime;
     use rdkafka::Message;
+    use rdkafka::consumer::ConsumerContext;
+    use rdkafka::error::KafkaResult;
+    use std::sync::mpsc::{self, Sender};
+
+    struct CommitContext(Sender<bool>);
+    impl rdkafka::ClientContext for CommitContext {}
+    impl ConsumerContext for CommitContext {
+        fn commit_callback(&self, result: KafkaResult<()>, _: &TopicPartitionList) {
+            let _ = self.0.send(result.is_ok());
+        }
+    }
+
     use rdkafka::consumer::CommitMode;
 
     const IN: &str = "mirrorjam.fence.input";
@@ -432,7 +444,8 @@ fn expired_member_cannot_regress_recovered_checkpoint() {
             .unwrap();
     }
 
-    let stale: BaseConsumer = ClientConfig::new()
+    let (commit_tx, commit_rx) = mpsc::channel();
+    let stale: BaseConsumer<CommitContext> = ClientConfig::new()
         .set("bootstrap.servers", SOURCE)
         .set("group.id", G)
         .set("enable.auto.commit", "false")
@@ -440,7 +453,8 @@ fn expired_member_cannot_regress_recovered_checkpoint() {
         .set("auto.offset.reset", "error")
         .set("max.poll.interval.ms", "6000")
         .set("session.timeout.ms", "6000")
-        .create()
+        .set("socket.timeout.ms", "5000")
+        .create_with_context(CommitContext(commit_tx))
         .unwrap();
     stale.subscribe(&[IN]).unwrap();
     let deadline = Instant::now() + Duration::from_secs(45);
@@ -458,6 +472,7 @@ fn expired_member_cannot_regress_recovered_checkpoint() {
     sink.deliver(&record(partition, 0, Some(b"first".to_vec())))
         .unwrap();
     assert_eq!(durable(), Offset::Offset(0));
+    eprintln!("FENCE: delivery confirmed, checkpoint unchanged");
 
     // Do not poll the old consumer. The replacement must recover both records.
     let mut replacement = GroupRuntime::local(SOURCE, TARGET, G, IN, OUT).unwrap();
@@ -467,11 +482,28 @@ fn expired_member_cannot_regress_recovered_checkpoint() {
         replacement.step().unwrap();
     }
     assert_eq!(durable(), Offset::Offset(2));
-    // Attempt the old confirmed position after replacement progress.
-    assert!(stale.commit(&offsets(1), CommitMode::Sync).is_err());
+    eprintln!("FENCE: replacement checkpoint verified");
+    // Async commit with bounded callback observation avoids an unbounded native
+    // synchronous wait after group expiration. No new subscription is issued.
+    match stale.commit(&offsets(1), CommitMode::Async) {
+        Err(error) => eprintln!("FENCE: native submission rejected: {error}"),
+        Ok(()) => {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                assert!(Instant::now() < deadline, "missing stale commit result");
+                let _ = stale.poll(Duration::from_millis(100));
+                if let Ok(accepted) = commit_rx.try_recv() {
+                    assert!(!accepted, "stale commit accepted");
+                    break;
+                }
+            }
+        }
+    }
+    eprintln!("FENCE: stale commit rejected");
     assert_eq!(durable(), Offset::Offset(2));
-    drop(stale);
     drop(replacement);
+    drop(stale);
+    eprintln!("FENCE: consumers closed");
 
     let (mut reader, _) = assigned_source(
         TARGET,
