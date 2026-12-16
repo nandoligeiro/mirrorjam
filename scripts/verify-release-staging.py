@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Validate staging from a trusted successful main workflow, before registry writes."""
+import argparse
+import hashlib
+import json
+import pathlib
+import re
+import subprocess
+
+
+def require(condition, reason):
+    if not condition:
+        raise SystemExit(reason)
+
+
+def verify_checksums(directory, expected):
+    entries = {}
+    for line in (directory / "SHA256SUMS").read_text().splitlines():
+        digest, name = line.split("  ", 1)
+        require(name in expected and name not in entries, "unexpected checksum entry")
+        require(re.fullmatch(r"[a-f0-9]{64}", digest), "invalid checksum")
+        entries[name] = digest
+    require(entries.keys() == expected, "incomplete checksums")
+    for name, expected_digest in entries.items():
+        with (directory / name).open("rb") as stream:
+            actual = hashlib.file_digest(stream, "sha256").hexdigest()
+        require(actual == expected_digest, "checksum mismatch: " + name)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('directory')
+    parser.add_argument('commit')
+    parser.add_argument('arch')
+    parser.add_argument('--round-trip-only', action='store_true', help='CI integrity check, never release authorization')
+    args = parser.parse_args()
+    directory, commit, arch = args.directory, args.commit, args.arch
+    directory = pathlib.Path(directory)
+    require(re.fullmatch(r"[a-f0-9]{40}", commit), "invalid source SHA")
+    require(arch in {"amd64", "arm64"}, "invalid architecture")
+    verify_checksums(directory, {
+        "image.tar.gz", "image-id.txt", "source-sha.txt",
+        "architecture.txt", "evidence/SHA256SUMS",
+    })
+    evidence = directory / "evidence"
+    verify_checksums(evidence, {"inventory.json", "image.spdx.json", "vulnerabilities.json"})
+    require((directory / "source-sha.txt").read_text().strip() == commit, "source mismatch")
+    require((directory / "architecture.txt").read_text().strip() == arch, "architecture mismatch")
+    image_id = (directory / "image-id.txt").read_text().strip()
+    require(re.fullmatch(r"sha256:[a-f0-9]{64}", image_id), "invalid image identity")
+    inventory = json.loads((evidence / "inventory.json").read_text())
+    require(inventory["source_commit"] == commit, "inventory source mismatch")
+    require(inventory["platform"] == "linux/" + arch, "inventory platform mismatch")
+    require(inventory["local_image_id"] == image_id, "inventory image mismatch")
+    sbom = json.loads((evidence / "image.spdx.json").read_text())
+    require(sbom["spdxVersion"].startswith("SPDX-") and sbom["packages"], "invalid SBOM")
+    scan = json.loads((evidence / "vulnerabilities.json").read_text())
+    require(isinstance(scan["matches"], list), "invalid scan")
+    for match in scan["matches"]:
+        severity = match["vulnerability"]["severity"].lower()
+        require(severity in {"negligible", "low", "medium", "high", "critical", "unknown"}, "invalid severity")
+        require(severity != "critical", "critical finding")
+        if severity in {"unknown", "high"}:
+            print("RELEASE_BLOCKER", match["vulnerability"]["id"], severity)
+            require(args.round_trip_only, "unresolved high or unknown finding")
+    subprocess.run(["docker", "load", "-i", str(directory / "image.tar.gz")], check=True)
+    info = json.loads(subprocess.check_output(["docker", "image", "inspect", "mirrorjam:smoke"]))[0]
+    require(info["Id"] == image_id, "loaded image mismatch")
+    require(info["Architecture"] == arch and info["Os"] == "linux", "loaded platform mismatch")
+    require(info["Config"]["User"] == "10001:10001", "unexpected runtime user")
+    require(info["RootFS"]["Layers"] == inventory["rootfs_layers"], "layer mismatch")
+    print("ROUND_TRIP_VERIFIED" if args.round_trip_only else "STAGING_VERIFIED", commit, arch, image_id)
+
+
+if __name__ == "__main__":
+    main()

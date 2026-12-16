@@ -76,6 +76,20 @@ impl<'a> SecureClient<'a> {
         self.tls.brokers
     }
 
+    /// The authenticated group experiment requires a complete explicit trust policy.
+    pub(crate) fn require_group_policy(&self) -> Result<(), PortError> {
+        let endpoints = self.allowed_endpoints.ok_or(PortError::Rejected)?;
+        let pins = self.dns_pins.ok_or(PortError::Rejected)?;
+        if endpoints.is_empty() || !pins.covers(endpoints) {
+            return Err(PortError::Rejected);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cluster_id(&self) -> &str {
+        self.tls.expected_cluster_id
+    }
+
     pub(crate) fn verify<C: ClientContext>(&self, client: &Client<C>) -> Result<(), PortError> {
         self.verify_dns()?;
         self.tls.verify(client)?;

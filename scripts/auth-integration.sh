@@ -93,7 +93,7 @@ kafka() {
 kafka source topics --create --topic auth.input --partitions 1 --replication-factor 1
 kafka source acls --add --allow-principal User:CN=mirrorjam-client --operation Read --topic auth.input
 kafka source acls --add --allow-principal User:CN=mirrorjam-client --operation Read --group auth-replication- --resource-pattern-type prefixed
-for topic in auth.output.0 auth.output.1 auth.output.2 auth.output.rotation auth.output.egress auth.denied; do
+for topic in auth.output.0 auth.output.1 auth.output.2 auth.output.rotation auth.output.egress auth.output.subscribed auth.denied; do
   kafka target topics --create --topic "$topic" --partitions 1 --replication-factor 1
 done
 for mechanism in SCRAM-SHA-256 SCRAM-SHA-512; do
@@ -133,6 +133,20 @@ for index in 0 1 2; do
 done
 kafka target get-offsets --topic auth.denied --time -1 | grep -Fx 'auth.denied:0:0'
 echo 'AUTH_INTEGRATION_VERIFIED: three mechanisms, broker checkpoints and denied topic'
+
+# Subscribed secure group: explicit starting offset before any member joins.
+kafka source consumer-groups --group auth-replication-subscribed --topic auth.input:0 --reset-offsets --to-offset 0 --execute
+result=0
+timeout 180 cargo test --locked -p mirrorjam-kafka --test auth_replication -- --ignored --exact authenticated_subscribed_group >"$work/subscribed.log" 2>&1 || result=$?
+if grep -Fq -e "$password" -e "$wrong_password" -e "$storepass" "$work/subscribed.log"; then
+  echo 'Credential canary found in subscribed output' >&2
+  exit 1
+fi
+cat "$work/subscribed.log"
+test "$result" -eq 0
+kafka source consumer-groups --describe --group auth-replication-subscribed | awk '$2 == "auth.input" && $3 == 0 && $4 == 1 { found=1 } END { exit !found }'
+kafka target get-offsets --topic auth.output.subscribed --time -1 | grep -Fx 'auth.output.subscribed:0:1'
+echo 'SECURE_GROUP_VERIFIED: authenticated subscription, payload and durable checkpoint'
 
 # Rotation scenario: fresh clients only, no overlapping ownership.
 printf '%s' mirrorjam >"$work/rotation-user"

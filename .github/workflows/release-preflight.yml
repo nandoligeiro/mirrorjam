@@ -1,0 +1,78 @@
+name: Release artifact preflight
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact approved main commit (40 hex characters)
+        required: true
+        type: string
+      oci_run_id:
+        description: Successful OCI image smoke push run ID
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: release-preflight
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: github.ref == 'refs/heads/main'
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      OCI_RUN_ID: ${{ inputs.oci_run_id }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify approved main run and required workflow conclusions
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$OCI_RUN_ID" =~ ^[0-9]+$ ]]
+          test "$SOURCE_SHA" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$SOURCE_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$OCI_RUN_ID" > run.json
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SOURCE_SHA&event=push&per_page=100" --jq '.workflow_runs[]' > runs.jsonl
+          python3 - <<'PY'
+          import json, os
+          sha = os.environ["SOURCE_SHA"]
+          run = json.load(open("run.json"))
+          def approved(r):
+              return (r["head_sha"] == sha and r["head_branch"] == "main"
+                      and r["event"] == "push" and r["status"] == "completed"
+                      and r["conclusion"] == "success"
+                      and r["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"])
+          assert approved(run) and run["path"].split("@")[0] == ".github/workflows/oci-smoke.yml"
+          required = {
+              "Product end-to-end replication", "Reliability recovery spike",
+              "Kafka client spike", "Product TLS integration",
+              "Product authentication integration", "Helm and Kind smoke",
+              "OCI image smoke", "Assessment spikes", "Increment CI",
+              "Rebalance spike", "Security and native build spike",
+          }
+          latest = {}
+          for line in open("runs.jsonl"):
+              r = json.loads(line)
+              if r["name"] in required and r["id"] > latest.get(r["name"], {}).get("id", 0):
+                  latest[r["name"]] = r
+          assert set(latest) == required
+          assert all(approved(r) for r in latest.values())
+          assert latest["OCI image smoke"]["id"] == run["id"]
+          PY
+      - name: Download and verify both tested native images
+        shell: bash
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            gh run download "$OCI_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "tested-image-$arch-$SOURCE_SHA" --dir "staging/$arch"
+            python3 scripts/verify-release-staging.py "staging/$arch" "$SOURCE_SHA" "$arch"
+            docker image rm mirrorjam:smoke
+          done
+      - name: Record verification scope
+        run: echo 'Both staged native images verified. No registry writes or signing authorized.'

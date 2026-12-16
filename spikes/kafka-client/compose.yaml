@@ -1,6 +1,6 @@
 services:
   source:
-    image: apache/kafka:4.0.2
+    image: ${MIRRORJAM_SOURCE_IMAGE:-apache/kafka:4.0.2}
     ports:
       - "127.0.0.1:19092:9092"
     environment:
@@ -18,7 +18,7 @@ services:
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
   target:
-    image: apache/kafka:4.0.2
+    image: ${MIRRORJAM_TARGET_IMAGE:-apache/kafka:4.0.2}
     ports:
       - "127.0.0.1:29092:9092"
     environment:
