@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::Read;
 use std::process::ExitCode;
 
-const HELP: &str = "MirrorJam (experimental)\nUsage: mirrorjam [help|version|validate <file>|doctor --config FILE]\nLocal experimental run: mirrorjam run --config FILE --experimental-local --max-records N [--management-port PORT]\nContinuous local experiment: mirrorjam run --config FILE --experimental-local --continuous (stop on stdin input or EOF; append --signals [--management-port PORT] for native Unix signals)";
+const HELP: &str = "MirrorJam (experimental)\nUsage: mirrorjam [help|version|validate <file>|doctor --config FILE]\nLocal experimental run: mirrorjam run --config FILE --experimental-local --max-records N [--management-port PORT]\nContinuous local experiment: mirrorjam run --config FILE --experimental-local --continuous (stop on stdin input or EOF; append --signals [--management-port PORT] for native Unix signals)\nSecure experimental worker (Unix): mirrorjam run --config FILE --experimental-secure --continuous --signals --ack-external-egress";
 
 fn load(path: &OsString) -> Result<ValidatedConfig, String> {
     let Ok(file) = File::open(path) else {
@@ -56,6 +56,22 @@ fn execute(args: &[OsString]) -> (ExitCode, String) {
                 Ok(()) => (
                     ExitCode::SUCCESS,
                     "Local diagnostic passed: source checkpoint range and target metadata. No writes or group assignment; write authorization and ownership not verified.".into(),
+                ),
+                Err(error) => (ExitCode::from(2), error),
+            }
+        }
+        [command, flag, path, secure, mode, signals, egress]
+            if command == "run"
+                && flag == "--config"
+                && secure == "--experimental-secure"
+                && mode == "--continuous"
+                && signals == "--signals"
+                && egress == "--ack-external-egress" =>
+        {
+            match load(path).and_then(|config| run_secure_signals(&config)) {
+                Ok(()) => (
+                    ExitCode::SUCCESS,
+                    "Secure experimental runtime stopped.".into(),
                 ),
                 Err(error) => (ExitCode::from(2), error),
             }
@@ -154,6 +170,20 @@ fn execute(args: &[OsString]) -> (ExitCode, String) {
             "Unsupported command or arguments. Use mirrorjam --help.".into(),
         ),
     }
+}
+
+#[cfg(unix)]
+fn run_secure_signals(config: &ValidatedConfig) -> Result<(), String> {
+    config
+        .experimental_secure_flow()
+        .map_err(|error| error.to_string())?;
+    let supervisor = signals::Supervisor::start()?;
+    runtime::secure_continuous(config, supervisor.receiver())
+}
+
+#[cfg(not(unix))]
+fn run_secure_signals(_config: &ValidatedConfig) -> Result<(), String> {
+    Err("Secure experimental runtime requires Unix.".into())
 }
 
 #[cfg(unix)]
