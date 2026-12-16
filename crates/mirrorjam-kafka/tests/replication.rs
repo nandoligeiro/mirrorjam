@@ -399,19 +399,8 @@ fn oversized_flow_halts_without_blocking_healthy_flow() {
 fn expired_member_cannot_regress_recovered_checkpoint() {
     use mirrorjam_kafka::group::GroupRuntime;
     use rdkafka::Message;
-    use rdkafka::consumer::ConsumerContext;
-    use rdkafka::error::KafkaResult;
-    use std::sync::mpsc::{self, Sender};
-
-    struct CommitContext(Sender<bool>);
-    impl rdkafka::ClientContext for CommitContext {}
-    impl ConsumerContext for CommitContext {
-        fn commit_callback(&self, result: KafkaResult<()>, _: &TopicPartitionList) {
-            let _ = self.0.send(result.is_ok());
-        }
-    }
-
     use rdkafka::consumer::CommitMode;
+    use std::process::Command;
 
     const IN: &str = "mirrorjam.fence.input";
     const OUT: &str = "mirrorjam.fence.output";
@@ -444,8 +433,7 @@ fn expired_member_cannot_regress_recovered_checkpoint() {
             .unwrap();
     }
 
-    let (commit_tx, commit_rx) = mpsc::channel();
-    let stale: BaseConsumer<CommitContext> = ClientConfig::new()
+    let stale: BaseConsumer = ClientConfig::new()
         .set("bootstrap.servers", SOURCE)
         .set("group.id", G)
         .set("enable.auto.commit", "false")
@@ -454,7 +442,7 @@ fn expired_member_cannot_regress_recovered_checkpoint() {
         .set("max.poll.interval.ms", "6000")
         .set("session.timeout.ms", "6000")
         .set("socket.timeout.ms", "5000")
-        .create_with_context(CommitContext(commit_tx))
+        .create()
         .unwrap();
     stale.subscribe(&[IN]).unwrap();
     let deadline = Instant::now() + Duration::from_secs(45);
@@ -467,6 +455,31 @@ fn expired_member_cannot_regress_recovered_checkpoint() {
             break;
         }
     }
+    let groups = admin
+        .fetch_group_list(Some(G), Duration::from_secs(3))
+        .unwrap();
+    let members = groups.groups()[0].members();
+    assert_eq!(members.len(), 1);
+    let member = members[0].id().to_owned();
+    let oracle = |mode: &str, generation: &str| {
+        let output = Command::new("timeout")
+            .args(["10", "python3"])
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../scripts/fence-offset-commit.py"
+            ))
+            .args([mode, G, &member, IN, generation])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "broker oracle: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let generation = oracle("capture", "");
+    eprintln!("FENCE: live generation verified");
     // Simulate a confirmed delivery followed by a stalled poll owner.
     let mut sink = KafkaSink::new(TARGET, OUT).unwrap();
     sink.deliver(&record(partition, 0, Some(b"first".to_vec())))
@@ -483,23 +496,8 @@ fn expired_member_cannot_regress_recovered_checkpoint() {
     }
     assert_eq!(durable(), Offset::Offset(2));
     eprintln!("FENCE: replacement checkpoint verified");
-    // Async commit with bounded callback observation avoids an unbounded native
-    // synchronous wait after group expiration. No new subscription is issued.
-    match stale.commit(&offsets(1), CommitMode::Async) {
-        Err(error) => eprintln!("FENCE: native submission rejected: {error}"),
-        Ok(()) => {
-            let deadline = Instant::now() + Duration::from_secs(15);
-            loop {
-                assert!(Instant::now() < deadline, "missing stale commit result");
-                let _ = stale.poll(Duration::from_millis(100));
-                if let Ok(accepted) = commit_rx.try_recv() {
-                    assert!(!accepted, "stale commit accepted");
-                    break;
-                }
-            }
-        }
-    }
-    eprintln!("FENCE: stale commit rejected");
+    let rejection = oracle("reject", &generation);
+    eprintln!("FENCE: {rejection}");
     assert_eq!(durable(), Offset::Offset(2));
     drop(replacement);
     drop(stale);
