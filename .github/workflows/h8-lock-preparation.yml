@@ -1,0 +1,28 @@
+name: H8 dependency lock preparation
+on:
+  push:
+    branches: [fix/h8-rdkafka-callback-lock]
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Generate candidate lockfile with pinned toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version
+          cargo metadata --format-version 1 > /dev/null
+          cargo metadata --locked --format-version 1 > /dev/null
+          git diff -- Cargo.lock
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: h8-candidate-lock-${{ github.sha }}
+          path: Cargo.lock
+          if-no-files-found: error
+          retention-days: 3
