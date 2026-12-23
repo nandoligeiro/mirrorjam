@@ -8,6 +8,8 @@ import sys
 import tempfile
 import tomllib
 
+from release_materials import collect
+
 
 def run(*args):
     return subprocess.check_output(args, text=True).strip()
@@ -55,9 +57,7 @@ evidence = {
     "platform": "linux/" + arch,
     "local_image_id": info["Id"],
     "rootfs_layers": info["RootFS"]["Layers"],
-    "cargo_lock_sha256": digest("Cargo.lock"),
-    "dockerfile_sha256": digest("Dockerfile"),
-    "toolchain_sha256": digest("rust-toolchain.toml"),
+    **collect(),
     "cargo_lock_inventory": packages,
     "installed_debian_packages": installed,
     "limitations": [
@@ -65,6 +65,7 @@ evidence = {
         "Native compiled components may be absent from installed package inventory",
         "Local image ID is not a published OCI manifest digest",
         "Unsigned evidence; not vulnerability analysis or complete SBOM",
+        "Base references describe pinned Dockerfile inputs, not signed build provenance",
     ],
 }
 path = pathlib.Path(destination)

@@ -7,6 +7,8 @@ import pathlib
 import re
 import subprocess
 
+from release_materials import verify as verify_materials
+
 
 def require(condition, reason):
     if not condition:
@@ -52,6 +54,10 @@ def main():
     require(inventory["source_commit"] == commit, "inventory source mismatch")
     require(inventory["platform"] == "linux/" + arch, "inventory platform mismatch")
     require(inventory["local_image_id"] == image_id, "inventory image mismatch")
+    try:
+        verify_materials(inventory)
+    except (ValueError, OSError) as exc:
+        raise SystemExit(str(exc)) from exc
     sbom = json.loads((evidence / "image.spdx.json").read_text())
     require(sbom["spdxVersion"].startswith("SPDX-") and sbom["packages"], "invalid SBOM")
     scan = json.loads((evidence / "vulnerabilities.json").read_text())
