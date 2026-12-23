@@ -7,10 +7,10 @@ use mirrorjam_engine::resilience::{Budget, Operation, durable_lag, record_bytes,
 use mirrorjam_engine::{Header, PortError, Record, RecordSink};
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer, ConsumerContext, Rebalance};
 use rdkafka::error::KafkaResult;
-use rdkafka::message::Headers;
+use rdkafka::message::{BorrowedMessage, Headers, OwnedMessage};
 use rdkafka::producer::Producer;
 use rdkafka::{ClientConfig, ClientContext, Message, Offset, TopicPartitionList};
-use std::collections::BTreeMap;
+use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -55,6 +55,66 @@ impl ConsumerContext for Context {
     }
 }
 
+// Polling for a commit callback can also return data. Keep that data in a
+// bounded FIFO, never deliver it until the previous checkpoint is confirmed.
+// Pause only at the high watermark; reserve headroom for already queued data.
+const PENDING_MAX_RECORDS: usize = 64;
+const PENDING_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Default)]
+struct PendingRecords {
+    records: VecDeque<(OwnedMessage, usize)>,
+    bytes: usize,
+    paused: bool,
+}
+
+impl PendingRecords {
+    fn push(&mut self, message: &BorrowedMessage<'_>) -> Result<(), PortError> {
+        self.stage(message_bytes(message)?, || message.detach())
+    }
+
+    fn stage(
+        &mut self,
+        bytes: usize,
+        detach: impl FnOnce() -> OwnedMessage,
+    ) -> Result<(), PortError> {
+        let total = self.bytes.checked_add(bytes).ok_or(PortError::Ambiguous)?;
+        if self.records.len() >= PENDING_MAX_RECORDS || total > PENDING_MAX_BYTES {
+            return Err(PortError::Ambiguous);
+        }
+        self.records.push_back((detach(), bytes));
+        self.bytes = total;
+        Ok(())
+    }
+
+    fn pop(&mut self) -> Option<OwnedMessage> {
+        self.records.pop_front().map(|(message, bytes)| {
+            self.bytes -= bytes;
+            message
+        })
+    }
+
+    fn high_watermark(&self) -> bool {
+        self.records.len() >= PENDING_MAX_RECORDS / 2 || self.bytes >= PENDING_MAX_BYTES / 2
+    }
+
+    fn low_watermark(&self) -> bool {
+        self.records.len() <= PENDING_MAX_RECORDS / 4 && self.bytes <= PENDING_MAX_BYTES / 4
+    }
+}
+
+fn message_bytes(message: &impl Message) -> Result<usize, PortError> {
+    record_bytes(
+        message.key().map_or(0, <[u8]>::len),
+        message.payload().map_or(0, <[u8]>::len),
+        message.headers().into_iter().flat_map(|headers| {
+            headers
+                .iter()
+                .map(|header| (header.key.len(), header.value.map_or(0, <[u8]>::len)))
+        }),
+    )
+}
+
 /// One synchronous poll owner, one record globally in flight in this slice.
 /// No production remote runtime or parallel worker dispatch.
 pub struct GroupRuntime {
@@ -66,6 +126,7 @@ pub struct GroupRuntime {
     revision: Option<u64>,
     halted: bool,
     budget: Budget,
+    pending: PendingRecords,
     stats: GroupStats,
 }
 
@@ -176,6 +237,7 @@ impl GroupRuntime {
             revision: None,
             halted: false,
             budget: Budget::new(4 * 1024 * 1024, 1)?,
+            pending: PendingRecords::default(),
             stats: GroupStats::default(),
         })
     }
@@ -220,6 +282,7 @@ impl GroupRuntime {
         if result.is_err() {
             self.halted = true;
             self.ownership.revoke();
+            self.pending = PendingRecords::default();
         }
         result
     }
@@ -246,8 +309,34 @@ impl GroupRuntime {
         if self.source_trust.is_some() {
             self.revalidate()?;
         }
-        let message = self.consumer.poll(Duration::from_millis(250));
+        let message = if let Some(message) = self.pending.pop() {
+            // The previous commit poll serviced group events. Never deliver
+            // buffered data if that assignment has since been lost.
+            if self.consumer.assignment_lost()
+                || self.revision != Some(self.consumer.context().revision.load(Ordering::SeqCst))
+            {
+                return Err(PortError::Rejected);
+            }
+            Some(Ok(message))
+        } else {
+            self.consumer
+                .poll(Duration::from_millis(250))
+                .map(|result| result.map(|message| message.detach()))
+        };
         let revision = self.consumer.context().revision.load(Ordering::SeqCst);
+        if self.pending.paused && self.pending.low_watermark() {
+            let assignment = self
+                .consumer
+                .assignment()
+                .map_err(|_| PortError::Rejected)?;
+            if self.consumer.assignment_lost() || self.revision != Some(revision) {
+                return Err(PortError::Rejected);
+            }
+            self.consumer
+                .resume(&assignment)
+                .map_err(|_| PortError::Rejected)?;
+            self.pending.paused = false;
+        }
         if self.revision != Some(revision) {
             self.ownership.revoke();
             let assignment = self
@@ -267,15 +356,7 @@ impl GroupRuntime {
         }
         let partition = Partition::new(message.partition()).map_err(|_| PortError::Rejected)?;
         let offset = RecordOffset::new(message.offset()).map_err(|_| PortError::Rejected)?;
-        let bytes = record_bytes(
-            message.key().map_or(0, <[u8]>::len),
-            message.payload().map_or(0, <[u8]>::len),
-            message.headers().into_iter().flat_map(|headers| {
-                headers
-                    .iter()
-                    .map(|header| (header.key.len(), header.value.map_or(0, <[u8]>::len)))
-            }),
-        )?;
+        let bytes = message_bytes(&message)?;
         let _lease = match self.budget.admit(bytes) {
             Ok(lease) => lease,
             Err(error) => {
@@ -321,7 +402,14 @@ impl GroupRuntime {
         }
         self.ownership.delivered(ticket)?;
         self.ownership.commit(ticket, |partition, next| {
-            bounded_commit(&self.consumer, &self.topic, partition, next, revision)
+            bounded_commit(
+                &self.consumer,
+                &self.topic,
+                partition,
+                next,
+                revision,
+                &mut self.pending,
+            )
         })?;
         self.stats.checkpointed = self.stats.checkpointed.saturating_add(1);
         Ok(true)
@@ -371,14 +459,15 @@ impl GroupRuntime {
 }
 
 // One outstanding commit; after ambiguity the caller permanently halts this owner.
-// Pause intake while observing callbacks. Any already-buffered records returned
-// by poll are rewound before resuming, never silently skipped.
+// Poll for the callback without pausing/resuming each record. Any data returned
+// is retained in the bounded FIFO; overflow halts rather than losing records.
 fn bounded_commit(
     consumer: &BaseConsumer<Context>,
     topic: &str,
     partition: Partition,
     next: i64,
     revision: u64,
+    pending: &mut PendingRecords,
 ) -> Result<(), PortError> {
     let deadline = Instant::now() + Duration::from_secs(10);
     let current = || {
@@ -392,9 +481,6 @@ fn bounded_commit(
     {
         return Err(PortError::Ambiguous);
     }
-    consumer
-        .pause(&assignment)
-        .map_err(|_| PortError::Ambiguous)?;
     let mut offsets = TopicPartitionList::new();
     offsets
         .add_partition_offset(topic, partition.get(), Offset::Offset(next))
@@ -414,7 +500,6 @@ fn bounded_commit(
         consumer
             .commit(&offsets, CommitMode::Async)
             .map_err(|_| PortError::Ambiguous)?;
-        let mut rewind = BTreeMap::<i32, i64>::new();
         loop {
             if !current() || Instant::now() >= deadline {
                 return Err(PortError::Ambiguous);
@@ -430,12 +515,13 @@ fn bounded_commit(
                 {
                     return Err(PortError::Ambiguous);
                 }
-                rewind
-                    .entry(message.partition())
-                    .and_modify(|old| {
-                        *old = (*old).min(message.offset());
-                    })
-                    .or_insert(message.offset());
+                pending.push(&message).map_err(|_| PortError::Ambiguous)?;
+                if !pending.paused && pending.high_watermark() {
+                    consumer
+                        .pause(&assignment)
+                        .map_err(|_| PortError::Ambiguous)?;
+                    pending.paused = true;
+                }
             }
             if !current() || Instant::now() >= deadline {
                 return Err(PortError::Ambiguous);
@@ -446,25 +532,6 @@ fn bounded_commit(
                 None => {}
             }
         }
-        for (partition, offset) in rewind {
-            if !current() {
-                return Err(PortError::Ambiguous);
-            }
-            consumer
-                .seek(
-                    topic,
-                    partition,
-                    Offset::Offset(offset),
-                    remaining(deadline)?,
-                )
-                .map_err(|_| PortError::Ambiguous)?;
-        }
-        if !current() || Instant::now() >= deadline {
-            return Err(PortError::Ambiguous);
-        }
-        consumer
-            .resume(&assignment)
-            .map_err(|_| PortError::Ambiguous)?;
         if !current() || Instant::now() >= deadline {
             return Err(PortError::Ambiguous);
         }
@@ -539,4 +606,49 @@ fn partition_count<C: ClientContext>(
         return Err(PortError::Rejected);
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rdkafka::message::Timestamp;
+
+    fn message(offset: i64) -> OwnedMessage {
+        OwnedMessage::new(
+            Some(vec![1]),
+            None,
+            "test".into(),
+            Timestamp::NotAvailable,
+            0,
+            offset,
+            None,
+        )
+    }
+
+    #[test]
+    fn pending_records_preserve_fifo_and_watermarks() {
+        let mut pending = PendingRecords::default();
+        for offset in 0..PENDING_MAX_RECORDS {
+            pending.stage(1, || message(offset as i64)).unwrap();
+        }
+        assert!(pending.high_watermark());
+        assert!(pending.stage(1, || panic!("must not copy overflow")).is_err());
+        for offset in 0..PENDING_MAX_RECORDS {
+            assert_eq!(pending.pop().unwrap().offset(), offset as i64);
+        }
+        assert!(pending.low_watermark());
+        assert_eq!(pending.bytes, 0);
+        assert!(pending.pop().is_none());
+    }
+
+    #[test]
+    fn pending_records_reject_byte_overflow_before_copying() {
+        let mut pending = PendingRecords::default();
+        pending.stage(PENDING_MAX_BYTES, || message(0)).unwrap();
+        assert!(pending.high_watermark());
+        assert!(pending.stage(1, || panic!("must not copy overflow")).is_err());
+        assert_eq!(pending.pop().unwrap().offset(), 0);
+        assert!(pending.low_watermark());
+        assert_eq!(pending.bytes, 0);
+    }
 }

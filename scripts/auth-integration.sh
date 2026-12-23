@@ -185,6 +185,21 @@ flows:
     consumerGroup: auth-replication-worker
     offsetReset: earliest
 EOF
+# The broker container defaults to a Log4j configuration that writes Java
+# diagnostic output to stdout. Send diagnostics to stderr for the independent
+# payload oracle; do not filter stdout or weaken the byte-for-byte comparison.
+cat >"$work/target/console-log4j2.xml" <<'LOG4J'
+<Configuration status="WARN">
+  <Appenders>
+    <Console name="stderr" target="SYSTEM_ERR">
+      <PatternLayout pattern="%d %-5p %m%n"/>
+    </Console>
+  </Appenders>
+  <Loggers>
+    <Root level="WARN"><AppenderRef ref="stderr"/></Root>
+  </Loggers>
+</Configuration>
+LOG4J
 # The fixture uses disposable loopback brokers. This acknowledgement is not
 # evidence of production network-policy enforcement.
 for session in first resumed; do
@@ -211,7 +226,7 @@ for session in first resumed; do
   grep -Fx 'event=secure_runtime_stopped' "$work/worker.log"
   kafka target get-offsets --topic auth.output.worker --time -1 | grep -Fx "auth.output.worker:0:$expected"
   # Independent target payload oracle; exact end offset above excludes duplicates.
-  timeout 40 docker exec "$prefix-target" /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server 127.0.0.1:9092 --topic auth.output.worker --partition 0 --offset earliest --max-messages "$expected" --timeout-ms 15000 >"$work/worker-payload.txt"
+  timeout 40 docker exec -e KAFKA_LOG4J_OPTS=-Dlog4j2.configurationFile=/fixture/console-log4j2.xml "$prefix-target" /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server 127.0.0.1:9092 --topic auth.output.worker --partition 0 --offset earliest --max-messages "$expected" --timeout-ms 15000 >"$work/worker-payload.txt"
   printf 'worker-first\n' >"$work/worker-expected.txt"
   if [[ "$session" == resumed ]]; then printf 'worker-resumed\n' >>"$work/worker-expected.txt"; fi
   diff -u "$work/worker-expected.txt" "$work/worker-payload.txt"
