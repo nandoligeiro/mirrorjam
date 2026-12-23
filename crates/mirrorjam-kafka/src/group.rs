@@ -632,7 +632,11 @@ mod tests {
             pending.stage(1, || message(offset as i64)).unwrap();
         }
         assert!(pending.high_watermark());
-        assert!(pending.stage(1, || panic!("must not copy overflow")).is_err());
+        assert!(
+            pending
+                .stage(1, || panic!("must not copy overflow"))
+                .is_err()
+        );
         for offset in 0..PENDING_MAX_RECORDS {
             assert_eq!(pending.pop().unwrap().offset(), offset as i64);
         }
@@ -646,7 +650,11 @@ mod tests {
         let mut pending = PendingRecords::default();
         pending.stage(PENDING_MAX_BYTES, || message(0)).unwrap();
         assert!(pending.high_watermark());
-        assert!(pending.stage(1, || panic!("must not copy overflow")).is_err());
+        assert!(
+            pending
+                .stage(1, || panic!("must not copy overflow"))
+                .is_err()
+        );
         assert_eq!(pending.pop().unwrap().offset(), 0);
         assert!(pending.low_watermark());
         assert_eq!(pending.bytes, 0);
