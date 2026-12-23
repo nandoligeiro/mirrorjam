@@ -148,8 +148,12 @@ kafka source consumer-groups --describe --group auth-replication-subscribed | aw
 kafka target get-offsets --topic auth.output.subscribed --time -1 | grep -Fx 'auth.output.subscribed:0:1'
 echo 'SECURE_GROUP_VERIFIED: authenticated subscription, payload and durable checkpoint'
 
-# Supervised authenticated CLI: start, checkpoint, stop, restart.
-kafka source consumer-groups --group auth-replication-worker --topic auth.input:0 --reset-offsets --to-offset 0 --execute
+# Isolate the worker fixture from the rotation and native egress scenarios.
+# Each session must process a fresh record, not just observe an old checkpoint.
+kafka source topics --create --topic auth.worker.input --partitions 1 --replication-factor 1
+kafka source acls --add --allow-principal User:CN=mirrorjam-client --operation Read --topic auth.worker.input
+printf 'worker-first\n' | docker exec -i "$prefix-source" /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server 127.0.0.1:9092 --topic auth.worker.input --producer-property acks=all
+kafka source consumer-groups --group auth-replication-worker --topic auth.worker.input:0 --reset-offsets --to-offset 0 --execute
 cargo build --locked -p mirrorjam-cli
 cat >"$work/worker.yaml" <<EOF
 apiVersion: mirrorjam.io/v1alpha2
@@ -176,7 +180,7 @@ clusters:
       passwordEnv: MIRRORJAM_AUTH_PASSWORD
 flows:
   - name: worker
-    source: {cluster: source, topic: auth.input}
+    source: {cluster: source, topic: auth.worker.input}
     target: {cluster: target, topic: auth.output.worker}
     consumerGroup: auth-replication-worker
     offsetReset: earliest
@@ -184,11 +188,16 @@ EOF
 # The fixture uses disposable loopback brokers. This acknowledgement is not
 # evidence of production network-policy enforcement.
 for session in first resumed; do
+  expected=1
+  if [[ "$session" == resumed ]]; then
+    expected=2
+    printf 'worker-resumed\n' | docker exec -i "$prefix-source" /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server 127.0.0.1:9092 --topic auth.worker.input --producer-property acks=all
+  fi
   result=0
   python3 scripts/supervise-group.py --config "$work/worker.yaml" --ack-external-egress >"$work/worker.log" 2>&1 &
   worker_pid=$!
   # Stop and reap the supervisor even when the independent broker oracle fails.
-  timeout 90 bash -c 'until docker exec "$1" /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server 127.0.0.1:9092 --describe --group auth-replication-worker 2>/dev/null | awk '\''$2 == "auth.input" && $3 == 0 && $4 == 1 { found=1 } END { exit !found }'\''; do kill -0 "$2" || exit 1; sleep 1; done' _ "$prefix-source" "$worker_pid" || result=$?
+  timeout 90 bash -c 'until docker exec "$1" /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server 127.0.0.1:9092 --describe --group auth-replication-worker 2>/dev/null | awk -v expected="$3" '\''$2 == "auth.worker.input" && $3 == 0 && $4 == expected { found=1 } END { exit !found }'\''; do kill -0 "$2" || exit 1; sleep 1; done' _ "$prefix-source" "$worker_pid" "$expected" || result=$?
   kill -TERM "$worker_pid" 2>/dev/null || true
   status=0
   wait "$worker_pid" || status=$?
@@ -200,9 +209,14 @@ for session in first resumed; do
   test "$result" -eq 0
   test "$status" -eq 0
   grep -Fx 'event=secure_runtime_stopped' "$work/worker.log"
-  kafka target get-offsets --topic auth.output.worker --time -1 | grep -Fx 'auth.output.worker:0:1'
+  kafka target get-offsets --topic auth.output.worker --time -1 | grep -Fx "auth.output.worker:0:$expected"
+  # Independent target payload oracle; exact end offset above excludes duplicates.
+  timeout 40 docker exec "$prefix-target" /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server 127.0.0.1:9092 --topic auth.output.worker --partition 0 --offset earliest --max-messages "$expected" --timeout-ms 15000 >"$work/worker-payload.txt"
+  printf 'worker-first\n' >"$work/worker-expected.txt"
+  if [[ "$session" == resumed ]]; then printf 'worker-resumed\n' >>"$work/worker-expected.txt"; fi
+  diff -u "$work/worker-expected.txt" "$work/worker-payload.txt"
 done
-echo 'SECURE_WORKER_VERIFIED: supervised shutdown and restart without duplicate delivery'
+echo 'SECURE_WORKER_VERIFIED: supervised shutdown, restart, exact payloads and checkpoints without duplicate delivery'
 
 # Rotation scenario: fresh clients only, no overlapping ownership.
 printf '%s' mirrorjam >"$work/rotation-user"
