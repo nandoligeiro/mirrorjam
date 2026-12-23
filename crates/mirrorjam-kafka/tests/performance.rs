@@ -67,7 +67,12 @@ fn bounded_backlog_and_restart() {
         let mut runtime = GroupRuntime::local(SOURCE, TARGET, GROUP, INPUT, OUTPUT).unwrap();
         let deadline = Instant::now() + Duration::from_secs(180);
         while runtime.stats().checkpointed < (COUNT / 2) as u64 {
-            assert!(Instant::now() < deadline, "backlog did not drain");
+            assert!(
+                Instant::now() < deadline,
+                "backlog did not drain: stage={stage} delivered={} checkpointed={}",
+                runtime.stats().delivered,
+                runtime.stats().checkpointed
+            );
             let before = Instant::now();
             if runtime.step().unwrap() {
                 samples.push(before.elapsed().as_micros());

@@ -8,7 +8,7 @@ mod trust;
 
 pub use trust::DnsPins;
 
-pub use composition::ConfiguredClient;
+pub use composition::{ConfiguredClient, configured_group};
 
 pub use authentication::{Authentication, SaslMechanism, SecureClient};
 

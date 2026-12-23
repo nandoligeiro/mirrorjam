@@ -3,6 +3,7 @@
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::fmt;
+use std::net::SocketAddr;
 
 pub const MAX_CONFIG_BYTES: usize = 256 * 1024;
 
@@ -48,7 +49,16 @@ struct Cluster {
     bootstrap_servers: Vec<String>,
     expected_cluster_id: Option<String>,
     allowed_endpoints: Option<Vec<String>>,
+    dns_pins: Option<Vec<DnsPin>>,
     security: Security,
+}
+
+/// Administrator-approved exact addresses, never learned from live DNS.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DnsPin {
+    pub endpoint: String,
+    pub addresses: Vec<SocketAddr>,
 }
 
 /// Security references only; never contains resolved credentials.
@@ -138,7 +148,17 @@ pub struct SecureConnection<'a> {
     pub bootstrap_servers: &'a [String],
     pub expected_cluster_id: &'a str,
     pub allowed_endpoints: Option<&'a [String]>,
+    pub dns_pins: Option<&'a [DnsPin]>,
     pub security: &'a Security,
+}
+
+/// Single authenticated flow projection; durable offsets must already exist.
+pub struct SecureFlow<'a> {
+    pub source: SecureConnection<'a>,
+    pub target: SecureConnection<'a>,
+    pub source_topic: &'a str,
+    pub target_topic: &'a str,
+    pub consumer_group: &'a str,
 }
 
 /// Restricted projection for the disposable local runtime.
@@ -178,10 +198,42 @@ impl ValidatedConfig {
                         .as_deref()
                         .ok_or(ConfigError::InvalidCluster)?,
                     allowed_endpoints: cluster.allowed_endpoints.as_deref(),
+                    dns_pins: cluster.dns_pins.as_deref(),
                     security: &cluster.security,
                 })
             })
             .collect()
+    }
+
+    pub fn experimental_secure_flow(&self) -> Result<SecureFlow<'_>, ConfigError> {
+        let [flow] = self.0.flows.as_slice() else {
+            return Err(ConfigError::InvalidFlow);
+        };
+        let [first, second]: [SecureConnection<'_>; 2] = self
+            .secure_connections()?
+            .try_into()
+            .map_err(|_| ConfigError::InvalidFlow)?;
+        let (source, target) = if first.name == flow.source.cluster {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        if source.name != flow.source.cluster
+            || target.name != flow.target.cluster
+            || source.allowed_endpoints.is_none()
+            || target.allowed_endpoints.is_none()
+            || source.dns_pins.is_none()
+            || target.dns_pins.is_none()
+        {
+            return Err(ConfigError::InvalidCluster);
+        }
+        Ok(SecureFlow {
+            source,
+            target,
+            source_topic: &flow.source.topic,
+            target_topic: &flow.target.topic,
+            consumer_group: &flow.consumer_group,
+        })
     }
 
     pub fn experimental_local_flow(&self) -> Result<LocalFlow<'_>, &'static str> {
@@ -361,6 +413,36 @@ pub fn parse(input: &[u8]) -> Result<ValidatedConfig, ConfigError> {
             for endpoint in allowed {
                 if !unique.insert(endpoint.to_ascii_lowercase()) {
                     return Err(ConfigError::Duplicate);
+                }
+            }
+        }
+        if let Some(pins) = &cluster.dns_pins {
+            let allowed = cluster
+                .allowed_endpoints
+                .as_ref()
+                .ok_or(ConfigError::InvalidCluster)?;
+            if !secure || pins.len() != allowed.len() {
+                return Err(ConfigError::InvalidCluster);
+            }
+            let mut seen = BTreeSet::new();
+            for pin in pins {
+                let (_, port) = pin
+                    .endpoint
+                    .rsplit_once(':')
+                    .ok_or(ConfigError::InvalidCluster)?;
+                let port = port
+                    .parse::<u16>()
+                    .map_err(|_| ConfigError::InvalidCluster)?;
+                if !allowed
+                    .iter()
+                    .any(|endpoint| endpoint.eq_ignore_ascii_case(&pin.endpoint))
+                    || !seen.insert(pin.endpoint.to_ascii_lowercase())
+                    || pin.addresses.is_empty()
+                    || pin.addresses.len() > 256
+                    || pin.addresses.iter().any(|address| address.port() != port)
+                    || pin.addresses.iter().collect::<BTreeSet<_>>().len() != pin.addresses.len()
+                {
+                    return Err(ConfigError::InvalidCluster);
                 }
             }
         }

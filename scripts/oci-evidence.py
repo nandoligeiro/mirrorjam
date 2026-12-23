@@ -5,6 +5,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 
@@ -22,16 +23,31 @@ info = json.loads(run("docker", "image", "inspect", image))[0]
 assert info["Architecture"] == arch and info["Os"] == "linux"
 assert info["Config"]["User"] == "10001:10001"
 packages = tomllib.loads(pathlib.Path("Cargo.lock").read_text())["package"]
-os_packages = run(
-    "docker", "run", "--rm", "--network", "none", "--read-only",
-    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-    "--entrypoint", "dpkg-query", image, "-W",
-    "-f=${Package}\t${Version}\t${Architecture}\n",
-)
-installed = [
-    dict(zip(("name", "version", "architecture"), line.split("\t"), strict=True))
-    for line in os_packages.splitlines()
-]
+# Read the actual runtime's Debian status records without requiring a shell
+# or dpkg executable inside the application image.
+container = run("docker", "create", image)
+try:
+    with tempfile.TemporaryDirectory() as temporary:
+        status_dir = pathlib.Path(temporary) / "status.d"
+        run("docker", "cp", container + ":/var/lib/dpkg/status.d", str(status_dir))
+        installed = []
+        for path in sorted(status_dir.iterdir()):
+            if not path.is_file() or path.name.endswith(".md5sums"):
+                continue
+            fields = {}
+            for line in path.read_text().splitlines():
+                if line and not line[0].isspace() and ": " in line:
+                    name, value = line.split(": ", 1)
+                    fields[name] = value
+            assert all(key in fields for key in ("Package", "Version", "Architecture")), path.name
+            installed.append({
+                "name": fields["Package"], "version": fields["Version"],
+                "architecture": fields["Architecture"],
+            })
+finally:
+    run("docker", "rm", container)
+assert {"libc6", "libssl3t64", "zlib1g", "ca-certificates"} <= {p["name"] for p in installed}
+assert "perl-base" not in {p["name"] for p in installed}
 assert packages and installed
 evidence = {
     "schema": "mirrorjam.local-build-inventory.v1",

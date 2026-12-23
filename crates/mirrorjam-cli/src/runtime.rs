@@ -140,3 +140,33 @@ pub fn continuous(
 fn stop_requested(stop: &Receiver<()>) -> bool {
     !matches!(stop.try_recv(), Err(TryRecvError::Empty))
 }
+
+#[cfg(unix)]
+pub fn secure_continuous(config: &ValidatedConfig, stop: &Receiver<()>) -> Result<(), String> {
+    let flow = config
+        .experimental_secure_flow()
+        .map_err(|error| error.to_string())?;
+    eprintln!("event=secure_runtime_starting");
+    let mut runtime = mirrorjam_kafka::configured_group(&flow)
+        .map_err(|_| "Cannot initialize authenticated group.")?;
+    let result = loop {
+        if stop_requested(stop) {
+            break Ok(());
+        }
+        if runtime.step().is_err() {
+            break Err("Authenticated group halted; recover from durable checkpoints.".into());
+        }
+    };
+    eprintln!("event=secure_runtime_draining");
+    eprintln!(
+        "event=secure_runtime_metrics\n{}",
+        runtime.stats().metrics()
+    );
+    drop(runtime);
+    if result.is_ok() {
+        eprintln!("event=secure_runtime_stopped");
+    } else {
+        eprintln!("event=secure_runtime_failed");
+    }
+    result
+}

@@ -1,5 +1,6 @@
-use crate::{Authentication, SaslMechanism, SecureClient, TlsConnection};
-use mirrorjam_config::{SecureConnection, Security};
+use crate::group::GroupRuntime;
+use crate::{Authentication, DnsPins, SaslMechanism, SecureClient, TlsConnection};
+use mirrorjam_config::{SecureConnection, SecureFlow, Security};
 use mirrorjam_engine::PortError;
 
 /// Owns the joined bootstrap list; borrows only validated policy references.
@@ -10,6 +11,7 @@ pub struct ConfiguredClient<'a> {
     ca_file: &'a str,
     authentication: Authentication<'a>,
     allowed_endpoints: Option<&'a [String]>,
+    dns_pins: Option<DnsPins>,
 }
 
 impl<'a> ConfiguredClient<'a> {
@@ -83,6 +85,16 @@ impl<'a> ConfiguredClient<'a> {
             ca_file,
             authentication,
             allowed_endpoints: policy.allowed_endpoints,
+            dns_pins: policy
+                .dns_pins
+                .map(|pins| {
+                    DnsPins::new(
+                        pins.iter()
+                            .map(|pin| (pin.endpoint.clone(), pin.addresses.clone()))
+                            .collect(),
+                    )
+                })
+                .transpose()?,
         })
     }
 
@@ -97,16 +109,61 @@ impl<'a> ConfiguredClient<'a> {
             },
             self.authentication,
         );
-        match self.allowed_endpoints {
+        let client = match self.allowed_endpoints {
             Some(endpoints) => client.with_allowed_endpoints(endpoints),
+            None => client,
+        };
+        match &self.dns_pins {
+            Some(pins) => client.with_dns_pins(pins),
             None => client,
         }
     }
 }
 
+/// Compose both policies offline before opening either native client.
+/// External socket-level egress enforcement and initialized offsets are required.
+pub fn configured_group(flow: &SecureFlow<'_>) -> Result<GroupRuntime, PortError> {
+    let source = ConfiguredClient::from_policy(&flow.source)?;
+    let target = ConfiguredClient::from_policy(&flow.target)?;
+    let source = source.client();
+    let target = target.client();
+    source.require_group_policy()?;
+    target.require_group_policy()?;
+    GroupRuntime::secure_experimental(
+        &source,
+        &target,
+        flow.consumer_group,
+        flow.source_topic,
+        flow.target_topic,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composes_complete_group_policy_without_network() {
+        let yaml = include_str!("../../../examples/secure-policy.yaml");
+        let yaml = yaml
+            .replace(
+                "    expectedClusterId: Mk",
+                "    dnsPins: [{endpoint: 'source.example.invalid:9093', addresses: ['192.0.2.1:9093']}]\n    expectedClusterId: Mk",
+            )
+            .replace(
+                "    expectedClusterId: ND",
+                "    dnsPins: [{endpoint: 'target.example.invalid:9093', addresses: ['192.0.2.2:9093']}]\n    expectedClusterId: ND",
+            );
+        let config = mirrorjam_config::parse(yaml.as_bytes()).unwrap();
+        let flow = config.experimental_secure_flow().unwrap();
+        for policy in [&flow.source, &flow.target] {
+            let composed = ConfiguredClient::from_policy(policy).unwrap();
+            assert!(composed.client().require_group_policy().is_ok());
+        }
+        let missing = include_str!("../../../examples/secure-policy.yaml");
+        let config = mirrorjam_config::parse(missing.as_bytes()).unwrap();
+        assert!(config.experimental_secure_flow().is_err());
+    }
 
     #[test]
     fn composes_yaml_without_loading_files_or_environment() {
