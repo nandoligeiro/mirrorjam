@@ -427,9 +427,8 @@ dependencies = [
 
 [[package]]
 name = "rdkafka"
-version = "0.38.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f1856d72dbbbea0d2a5b2eaf6af7fb3847ef2746e883b11781446a51dbc85c0"
+version = "0.40.0"
+source = "git+https://github.com/fede1024/rust-rdkafka.git?rev=a3807479a17aaa8b4c1b9776845705a397ba8c2f#a3807479a17aaa8b4c1b9776845705a397ba8c2f"
 dependencies = [
  "futures-channel",
  "futures-util",
@@ -446,8 +445,7 @@ dependencies = [
 [[package]]
 name = "rdkafka-sys"
 version = "4.11.1+2.16.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88df612f0d688c1fe3a7926af3a5efbf53b9dc9f95843bb9acdeda0e9a868616"
+source = "git+https://github.com/fede1024/rust-rdkafka.git?rev=a3807479a17aaa8b4c1b9776845705a397ba8c2f#a3807479a17aaa8b4c1b9776845705a397ba8c2f"
 dependencies = [
  "cmake",
  "libc",

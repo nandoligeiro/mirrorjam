@@ -1,4 +1,4 @@
-FROM rust:1.85.1-bookworm AS build
+FROM rust:1.89.0-bookworm AS build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./

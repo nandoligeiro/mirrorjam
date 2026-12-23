@@ -9,7 +9,7 @@ publish = false
 mirrorjam-config = { path = "../mirrorjam-config" }
 mirrorjam-core = { path = "../mirrorjam-core" }
 mirrorjam-engine = { path = "../mirrorjam-engine" }
-rdkafka = { version = "=0.38.0", features = ["cmake-build", "ssl"] }
+rdkafka = { git = "https://github.com/fede1024/rust-rdkafka.git", rev = "a3807479a17aaa8b4c1b9776845705a397ba8c2f", features = ["cmake-build", "ssl"] }
 tokio = { version = "1", features = ["rt", "time"] }
 
 [lints]

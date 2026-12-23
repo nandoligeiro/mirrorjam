@@ -129,16 +129,15 @@ impl<'a> SecureClient<'a> {
         config: &mut ClientConfig,
         resolve: impl Fn(&str) -> Option<String>,
     ) -> Result<(), PortError> {
-        if let Some(allowed) = self.allowed_endpoints {
-            if allowed.is_empty()
+        if self.allowed_endpoints.is_some_and(|allowed| {
+            allowed.is_empty()
                 || !self.tls.brokers.split(',').all(|address| {
                     allowed
                         .iter()
                         .any(|item| item.eq_ignore_ascii_case(address))
                 })
-            {
-                return Err(PortError::Rejected);
-            }
+        }) {
+            return Err(PortError::Rejected);
         }
         self.verify_dns()?;
         self.tls.apply(config);
