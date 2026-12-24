@@ -15,6 +15,12 @@ spec = importlib.util.spec_from_file_location(
 r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
 
+staging_spec = importlib.util.spec_from_file_location(
+    "verify_release_staging", pathlib.Path(__file__).with_name("verify-release-staging.py")
+)
+staging = importlib.util.module_from_spec(staging_spec)
+staging_spec.loader.exec_module(staging)
+
 
 class RehearsalTests(unittest.TestCase):
     def test_only_local_registry(self):
@@ -103,6 +109,35 @@ class RehearsalTests(unittest.TestCase):
                     )
                     with self.assertRaisesRegex(ValueError, "pulled config differs"):
                         r.compare_pulled(reference, "sha256:" + "d" * 64, arch, inventory)
+
+    def test_staging_cross_daemon_checks_config_not_local_id(self):
+        inventory = {"rootfs_layers": ["sha256:" + "c" * 64]}
+        arch = "arm64"
+        source_id = "sha256:" + "a" * 64
+        info = {"Id": "sha256:" + "b" * 64, "Architecture": arch, "Os": "linux",
+                "Config": {"User": "10001:10001"}, "RootFS": {"Layers": inventory["rootfs_layers"]}}
+        with tempfile.TemporaryDirectory() as directory:
+            stage = pathlib.Path(directory)
+            fixture = stage / "image.tar.gz"
+            config = self.make_archive(fixture, arch, inventory)
+
+            def docker(args, check):
+                self.assertTrue(check)
+                if args[1] == "load":
+                    self.assertEqual(args[3], str(fixture))
+                else:
+                    self.assertEqual(args[:3], ["docker", "image", "save"])
+                    if "--platform" in args:
+                        self.assertEqual(args[4], "linux/" + arch)
+                    pathlib.Path(args[args.index("--output") + 1]).write_bytes(fixture.read_bytes())
+
+            with patch.object(staging.subprocess, "run", side_effect=docker), patch.object(
+                staging.subprocess, "check_output", return_value=json.dumps([info]).encode()
+            ):
+                self.assertEqual(staging.verify_loaded_image(stage, arch, inventory, source_id), config)
+                with self.assertRaisesRegex(SystemExit, "same-daemon loaded image mismatch"):
+                    staging.verify_loaded_image(stage, arch, inventory, source_id, same_daemon=True)
+                self.assertEqual(staging.verify_loaded_image(stage, arch, inventory, info["Id"], same_daemon=True), config)
 
     def test_index_uses_two_manifest_descriptors(self):
         descriptors = [
