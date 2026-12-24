@@ -151,12 +151,28 @@ jobs:
         run: docker run -d --name mirrorjam-rehearsal-registry -p 127.0.0.1:5000:5000 registry:2.8.3
       - name: Rehearse immutable promotion and index pointer rollback
         run: python3 scripts/registry-rehearsal.py staging "$GITHUB_SHA" registry-evidence
+      - name: Construct digest-bound rehearsal statement
+        run: python3 scripts/rehearsal-statement.py staging registry-evidence "$GITHUB_SHA" "$GITHUB_RUN_ID" registry-evidence/statement.json
+      - name: Install pinned Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+      - name: Rehearse detached statement signature and negative controls
+        run: bash scripts/sign-rehearsal-statement.sh registry-evidence
       - name: Retain rehearsal evidence (not release authorization)
         if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: local-registry-rehearsal-${{ github.sha }}
-          path: registry-evidence/
+          path: |
+            registry-evidence/amd64.json
+            registry-evidence/arm64.json
+            registry-evidence/index.json
+            registry-evidence/rehearsal.json
+            registry-evidence/statement.json
+            registry-evidence/statement.sig
+            registry-evidence/rehearsal.pub
+            registry-evidence/signature-status.txt
           if-no-files-found: error
           retention-days: 14
       - name: Cleanup disposable registry

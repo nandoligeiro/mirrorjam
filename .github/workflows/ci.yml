@@ -30,6 +30,8 @@ jobs:
         run: python3 scripts/test-release-materials.py
       - name: Offline registry rehearsal guards
         run: python3 scripts/test-registry-rehearsal.py
+      - name: Offline signed evidence statement guards
+        run: python3 scripts/test-rehearsal-statement.py
       - name: Native build dependencies
         run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libssl-dev
       - name: Rust formatting
