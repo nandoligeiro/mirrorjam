@@ -102,9 +102,19 @@ def verify_blobs(document):
         require(int(headers["Content-Length"]) == descriptor["size"], "blob size mismatch")
 
 
+def push_platform(arch):
+    require(arch in ARCHITECTURES, "unsupported rehearsal platform")
+    tag = "rehearsal-" + arch
+    run("docker", "tag", "mirrorjam:smoke", IMAGE + ":" + tag)
+    # Containerd-backed Docker may otherwise push an index even for one platform.
+    # This local-only rehearsal deliberately pushes the tested platform manifest.
+    run("docker", "push", "--platform", "linux/" + arch, IMAGE + ":" + tag)
+    return tag
+
+
 def compare_pulled(reference, expected_id, arch, inventory):
     info = json.loads(subprocess.check_output(
-        ["docker", "image", "inspect", reference], timeout=30
+        ["docker", "image", "inspect", "--platform", "linux/" + arch, reference], timeout=30
     ))[0]
     require(info["Id"] == expected_id, "pulled config differs from tested config")
     require(info["Architecture"] == arch and info["Os"] == "linux", "pulled platform mismatch")
@@ -129,6 +139,7 @@ def main():
                 raise
             time.sleep(1)
 
+    run("docker", "version")
     descriptors, inventories, expected_ids = [], {}, {}
     verifier = pathlib.Path(__file__).with_name("verify-release-staging.py")
     for arch in ARCHITECTURES:
@@ -136,9 +147,7 @@ def main():
         run(sys.executable, str(verifier), str(stage), args.source_sha, arch, "--round-trip-only")
         expected_ids[arch] = (stage / "image-id.txt").read_text().strip()
         inventories[arch] = json.loads((stage / "evidence/inventory.json").read_text())
-        tag = "rehearsal-" + arch
-        run("docker", "tag", "mirrorjam:smoke", IMAGE + ":" + tag)
-        run("docker", "push", IMAGE + ":" + tag)
+        tag = push_platform(arch)
         raw, document = get_manifest(tag)
         require(document["mediaType"] in {OCI_MANIFEST, DOCKER_MANIFEST}, "not a platform manifest")
         require(document["config"]["digest"] == expected_ids[arch], "pushed config mismatch")
