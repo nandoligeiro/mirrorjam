@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Offline verification of exact platform manifests against tested image config IDs.
+"""Offline verification of platform manifests against tested config content digests.
 
 Inputs must come from independently verified release staging and raw manifest
 responses retrieved by digest. This verifies identity and index structure, not
 registry blob availability, signatures, provenance or release authorization.
+The --*-image-id flags require config digests, not Docker containerd manifest/index IDs.
 """
 import argparse
 import hashlib
@@ -89,7 +90,8 @@ def main():
     parser.add_argument("index", type=pathlib.Path)
     for arch in sorted(ARCHITECTURES):
         parser.add_argument("--" + arch + "-manifest", required=True, type=pathlib.Path)
-        parser.add_argument("--" + arch + "-image-id", required=True)
+        parser.add_argument("--" + arch + "-image-id", required=True,
+                            help="SHA-256 of the tested platform config bytes, not the local store ID")
     args = parser.parse_args()
     try:
         result = verify(

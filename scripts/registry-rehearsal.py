@@ -11,6 +11,8 @@ import pathlib
 import re
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -112,14 +114,61 @@ def push_platform(arch):
     return tag
 
 
-def compare_pulled(reference, expected_id, arch, inventory):
+def archive_config_digest(archive, arch, inventory):
+    """Hash the actual config bytes, not Docker's store-dependent image ID.
+
+    Docker save emits manifest.json with a Config path (legacy or OCI blob).
+    Select only a single platform archive; no filesystem extraction occurs.
+    """
+    with tarfile.open(archive, "r:*") as tar:
+        members = {}
+        for member in tar:
+            require(member.name not in members, "duplicate archive member")
+            members[member.name] = member
+
+        def read_json_bytes(name):
+            member = members.get(name)
+            require(member is not None and member.isfile() and 0 < member.size <= 4 * 1024 * 1024,
+                    "invalid archive metadata member: " + name)
+            with tar.extractfile(member) as stream:
+                return stream.read()
+
+        manifest = json.loads(read_json_bytes("manifest.json"))
+        require(isinstance(manifest, list) and len(manifest) == 1, "expected single saved platform")
+        config_path = manifest[0]["Config"]
+        match = re.fullmatch(r"(?:blobs/sha256/([0-9a-f]{64})|([0-9a-f]{64})\.json)", config_path)
+        require(match is not None, "unexpected archive config path")
+        raw = read_json_bytes(config_path)
+        config_digest = digest(raw)
+        require(config_digest == "sha256:" + (match.group(1) or match.group(2)),
+                "archive config content digest mismatch")
+        config = json.loads(raw)
+        require(config["architecture"] == arch and config["os"] == "linux", "archive platform mismatch")
+        require(config["config"]["User"] == "10001:10001", "archive runtime user mismatch")
+        require(config["rootfs"]["diff_ids"] == inventory["rootfs_layers"], "archive layer mismatch")
+        return config_digest
+
+
+def compare_pulled(reference, expected_config, arch, inventory):
     info = json.loads(subprocess.check_output(
         ["docker", "image", "inspect", "--platform", "linux/" + arch, reference], timeout=30
     ))[0]
-    require(info["Id"] == expected_id, "pulled config differs from tested config")
     require(info["Architecture"] == arch and info["Os"] == "linux", "pulled platform mismatch")
     require(info["Config"]["User"] == "10001:10001", "pulled runtime user mismatch")
     require(info["RootFS"]["Layers"] == inventory["rootfs_layers"], "pulled layer mismatch")
+    # With the containerd store, inspect.Id can be a manifest/index identity.
+    # Re-export the selected pulled platform and independently hash its config.
+    # Give docker save a conventional tagged reference (the pull remains digest-pinned).
+    export_tag = "mirrorjam:rehearsal-pulled-" + arch
+    run("docker", "tag", reference, export_tag)
+    try:
+        with tempfile.TemporaryDirectory(prefix="mirrorjam-pulled-") as directory:
+            archive = pathlib.Path(directory) / "image.tar"
+            run("docker", "image", "save", "--platform", "linux/" + arch, "--output", str(archive), export_tag)
+            actual_config = archive_config_digest(archive, arch, inventory)
+    finally:
+        run("docker", "image", "rm", export_tag)
+    require(actual_config == expected_config, "pulled config differs from tested config")
 
 
 def main():
@@ -140,17 +189,20 @@ def main():
             time.sleep(1)
 
     run("docker", "version")
-    descriptors, inventories, expected_ids = [], {}, {}
+    descriptors, inventories, expected_configs, local_ids = [], {}, {}, {}
     verifier = pathlib.Path(__file__).with_name("verify-release-staging.py")
     for arch in ARCHITECTURES:
         stage = args.staging / arch
         run(sys.executable, str(verifier), str(stage), args.source_sha, arch, "--round-trip-only")
-        expected_ids[arch] = (stage / "image-id.txt").read_text().strip()
+        local_ids[arch] = (stage / "image-id.txt").read_text().strip()
         inventories[arch] = json.loads((stage / "evidence/inventory.json").read_text())
+        expected_configs[arch] = archive_config_digest(stage / "image.tar.gz", arch, inventories[arch])
+        print("TESTED_CONFIG", arch, expected_configs[arch], "LOCAL_ID", local_ids[arch], flush=True)
         tag = push_platform(arch)
         raw, document = get_manifest(tag)
         require(document["mediaType"] in {OCI_MANIFEST, DOCKER_MANIFEST}, "not a platform manifest")
-        require(document["config"]["digest"] == expected_ids[arch], "pushed config mismatch")
+        require(document["config"]["digest"] == expected_configs[arch],
+                f"pushed config mismatch: expected {expected_configs[arch]}, got {document['config']['digest']}")
         immutable, _ = get_manifest(digest(raw))
         require(immutable == raw, "platform manifest digest readback mismatch")
         verify_blobs(document)
@@ -165,14 +217,14 @@ def main():
     command = [sys.executable, str(verify_index), str(args.evidence / "index.json")]
     for arch in ARCHITECTURES:
         command.extend(["--" + arch + "-manifest", str(args.evidence / (arch + ".json")),
-                        "--" + arch + "-image-id", expected_ids[arch]])
+                        "--" + arch + "-image-id", expected_configs[arch]])
     run(*command)
     put_index(index)
     # Pull by the immutable index digest with explicit native platform selection.
     reference = IMAGE + "@" + digest(index)
     for arch in ARCHITECTURES:
         run("docker", "pull", "--platform", "linux/" + arch, reference)
-        compare_pulled(reference, expected_ids[arch], arch, inventories[arch])
+        compare_pulled(reference, expected_configs[arch], arch, inventories[arch])
         run("docker", "image", "rm", reference)
 
     # Pointer rollback rehearsal: same tested images, different descriptor order
@@ -183,7 +235,8 @@ def main():
     put_index(index)
     require(get_manifest(digest(alternative))[0] == alternative, "old immutable index lost")
     evidence = {"source_sha": args.source_sha, "index_digest": digest(index),
-                "alternative_index_digest": digest(alternative), "tested_ids": expected_ids,
+                "alternative_index_digest": digest(alternative), "tested_ids": expected_configs,
+                "tested_config_digests": expected_configs, "local_image_ids": local_ids,
                 "status": "LOCAL_REHEARSAL_ONLY", "rollback_scope": "index pointer only"}
     (args.evidence / "rehearsal.json").write_text(json.dumps(evidence, indent=2) + "\n")
     print("LOCAL_REHEARSAL_VERIFIED", digest(index))
